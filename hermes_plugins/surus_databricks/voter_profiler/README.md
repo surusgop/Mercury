@@ -3,19 +3,6 @@
 Public-data research tool for voter-file records and public figures, with a
 partisanship score and a markdown dossier.
 
-## Modes — read this first
-
-| Mode | Who it's for | What it does |
-|---|---|---|
-| `private` (default) | People who have **not** entered public life — e.g. entries in a purchased voter file | Voter-file fields, household/address linkage (`household.py`), partisanship score. FEC/GDELT/web are opt-in via `--enrich` / `--web-search` |
-| `public` | **Public figures only** — officeholders, candidates, journalists, executives who have entered public life | Everything above plus Wikidata facts/handles, Wikipedia lede, platform footprint, press, scholar, video, images |
-
-Private mode deliberately omits platform-account unmasking and personal-records
-lookups (marriage, divorce, property, court). Those turn analytics into dossier
-building on non-consenting citizens, so they are not implemented. If you need
-that depth, the subject needs to be a public figure — or work at the aggregate
-level (precinct/district), which needs no individual records at all.
-
 ## Usage
 
 ```bash
@@ -25,15 +12,11 @@ python profiler.py input.csv --mode private --enrich --report   # + FEC/GDELT lo
 python profiler.py input.csv --mode public --extra-terms obituary "city council"
 ```
 
-### Household linkage (private mode)
+### Household linkage
 `household.py` groups records by normalized address and lists co-residents with
 their age, gender, party, and registration date. It answers "who else is at this
 address, and does a record there look like the same person under another surname?"
 — using only the voter file you already license.
-
-It does **not** infer maiden names, and a different surname at the same address is
-not evidence of a name change: roommates, adult children, and recent movers are
-indistinguishable to address linkage. Every dossier says so.
 
 Accepts both L2 layouts (vertical field/value, and wide header+rows). Writes
 `<voter_id>.json`, optional `<voter_id>.md` dossier, and `summary.csv`.
