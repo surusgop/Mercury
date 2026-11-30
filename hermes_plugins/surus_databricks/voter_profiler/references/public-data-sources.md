@@ -108,7 +108,5 @@ keep the same "return dict" shape so new sources drop in beside these.
   `content_urls.desktop.page`, `thumbnail.source`. Use `sitelinks.enwiki.title` from Wikidata.
 
 ## Standard query set
-- **private mode**: base `"Full Name" "City" State`, plus one loose variant
-  `"Full Name" State`; no platform sweeps, no records fishing.
-- **public mode**: identity (2 pages), news, scholar, video, images, then the platform sweep
-  list above, then any `--extra-terms`. Rate-limit ≈1 s between SerpApi calls.
+- identity (2 pages), news, scholar, video, images, then the platform sweep
+  and records fishing, then any `--extra-terms`. Rate-limit ≈1 s between SerpApi calls.
