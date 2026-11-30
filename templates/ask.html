@@ -185,8 +185,25 @@ pre.code{background:var(--code-bg);border:1px solid var(--line);border-radius:6p
 [data-theme="dark"] .file{color:var(--text)}
 .file small{color:var(--muted);font-size:11.5px}
 .file svg{width:14px;height:14px;color:var(--red)}
+.uploads{width:min(820px,calc(100% - 32px));margin:0 auto 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:8px;max-width:100%;height:32px;padding:0 6px 0 10px;border-radius:6px;
+  background:var(--surface);border:1px solid var(--line-strong);font:500 13px/1 'IBM Plex Sans',sans-serif;color:var(--text)}
+.chip .chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.chip small{color:var(--muted);font-size:11.5px;white-space:nowrap}
+.chip svg{width:14px;height:14px;color:var(--muted);flex:none}
+.chip.pending{border-style:dashed}
+.chip.failed{border-color:var(--red-line);background:var(--red-tint);color:var(--error)}
+.chip-x{width:22px;height:22px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
+.chip-x:hover{background:var(--surface-2);color:var(--text)}
+.attach{width:38px;height:38px;flex:none;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
+.attach:hover{background:var(--surface-2);color:var(--text)}
+.attach:disabled{opacity:.45;cursor:not-allowed}
+.attach svg{width:20px;height:20px}
+.composer.dragging{border-color:var(--red);box-shadow:0 0 0 3px var(--focus)}
+.chart{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:8px;min-height:120px}
+.chart-msg{color:var(--muted);font-size:13px;padding:12px}
 .composer-wrap{flex:none;padding:0 16px 14px}
-.composer{max-width:820px;margin:0 auto;display:flex;align-items:flex-end;gap:8px;padding:8px 8px 8px 14px;background:var(--surface);
+.composer{max-width:820px;margin:0 auto;display:flex;align-items:flex-end;gap:6px;padding:8px 8px 8px 6px;background:var(--surface);
   border:1px solid var(--line-strong);border-radius:12px;box-shadow:var(--shadow);transition:border-color 120ms var(--ease),box-shadow 120ms var(--ease)}
 .composer:focus-within{border-color:var(--red);box-shadow:0 0 0 3px var(--focus)}
 .composer textarea{flex:1;resize:none;border:0;outline:none;background:transparent;min-height:24px;max-height:200px;
@@ -235,6 +252,11 @@ dialog.help::backdrop{background:rgba(15,18,22,.45)}
   .welcome{padding-top:20px}
   .welcome h1{font-size:23px}
   .answer th,.answer td{white-space:normal}
+  .files,.uploads{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .files::-webkit-scrollbar,.uploads::-webkit-scrollbar{display:none}
+  .files{padding:8px}
+  .files-title{display:none}
+  .file,.chip{flex:none}
 }
 </style>
 </head>
@@ -271,8 +293,13 @@ dialog.help::backdrop{background:rgba(15,18,22,.45)}
     <div class="notice" id="notice" role="status" hidden></div>
     <div class="thread" id="thread" aria-live="polite"><div class="thread-inner" id="thread-inner"></div></div>
     <div class="files" id="files" hidden></div>
+    <div class="uploads" id="uploads" hidden aria-label="Files you uploaded to this chat"></div>
     <div class="composer-wrap">
       <form class="composer" id="composer">
+        <button type="button" class="attach" id="attach" aria-label="Upload a CSV file" title="Upload a CSV file">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <input type="file" id="file-input" accept=".csv,text/csv" multiple hidden>
         <label class="sr" for="input">Ask a question</label>
         <textarea id="input" rows="1" placeholder="Ask about the voter file…" autocomplete="off"></textarea>
         <button type="submit" class="send" id="send" aria-label="Send" disabled>
@@ -314,8 +341,20 @@ dialog.help::backdrop{background:rgba(15,18,22,.45)}
       <li><i>Show me the top 10 zip codes in Illinois by number of registered voters.</i></li>
     </ul>
 
+    <h3>Matching a list against the voter file</h3>
+    <ol style="padding-left:20px">
+      <li>Click <b>＋</b> next to the message box (or drag a file onto it) and choose your CSV, for example a sign-up list with names and addresses.</li>
+      <li>Ask: <i>"Match this list to the Illinois voter file and give me a CSV with the matches."</i> You can narrow it: <i>"…against Ozaukee County, WI only."</i></li>
+      <li>It matches on phone and email first, then on name and address. Typos, nicknames (Bob/Robert) and different address formats are handled.</li>
+      <li>You get the match rate, the names it couldn't match, and a CSV to download. <code>match_score</code> says how confident each match is and <code>candidate_count</code> how many voters it could have been.</li>
+    </ol>
+    <p>CSV files only, up to 250 MB each. A chat keeps its 5 most recent files, and they stay with the chat when you come back to it. If your column names are unusual, tell it which columns hold the first name, last name, address and zip.</p>
+
     <h3>Getting a spreadsheet</h3>
     <p>Ask for it: <i>"give me that as a CSV."</i> The file appears under <b>Files from this chat</b> above the message box. Click it to download, then open it in Excel or Google Sheets.</p>
+
+    <h3>Charts and maps</h3>
+    <p>Ask for one: <i>"show that as a bar chart"</i> or <i>"map turnout by county."</i> The chart appears under the answer. Hover over it to see the numbers.</p>
 
     <h3>Your chats</h3>
     <ul>
@@ -328,6 +367,7 @@ dialog.help::backdrop{background:rgba(15,18,22,.45)}
     <table>
       <tr><td>＋ New chat</td><td>Starts a fresh conversation.</td></tr>
       <tr><td>Recents</td><td>Your saved chats. Click one to reopen it.</td></tr>
+      <tr><td>＋ (in the message box)</td><td>Uploads one or more CSV files to this chat.</td></tr>
       <tr><td>↑</td><td>Sends your message. Enter works too.</td></tr>
       <tr><td>■ Stop</td><td>Shows while it's working. Click to cancel the question.</td></tr>
       <tr><td>Python code executed</td><td>The steps it ran on Databricks to get the answer. Optional to open.</td></tr>
@@ -355,11 +395,12 @@ const $ = (id) => document.getElementById(id);
 const els = {
   thread: $('thread'), inner: $('thread-inner'), recents: $('recents'), input: $('input'), send: $('send'), stop: $('stop'),
   composer: $('composer'), notice: $('notice'), files: $('files'), picker: $('picker'), select: $('agent-select'),
-  help: $('help'),
+  help: $('help'), uploads: $('uploads'), attach: $('attach'), fileInput: $('file-input'),
 };
 const S = {
   agents: [], agent: 'staff', chats: [], chat: null, exchanges: [], live: null,
   run: null, busy: false, renaming: null, ticker: null,
+  uploads: [], pending: [], figures: {},
 };
 
 // ── utilities ────────────────────────────────────────────────────────────────
@@ -583,10 +624,10 @@ function resetRun() {
 }
 function newChat() {
   resetRun();
-  S.chat = null; S.exchanges = [];
+  S.chat = null; S.exchanges = []; S.uploads = []; S.pending = [];
   setUrl(null);
   els.files.hidden = true;
-  renderPicker(); renderRecents(); renderNotice(); renderThread(); renderComposer();
+  renderPicker(); renderRecents(); renderNotice(); renderThread(); renderComposer(); renderUploads();
   closeSide();
   els.input.focus();
 }
@@ -602,8 +643,9 @@ async function openChat(id) {
   }
   S.chat = data.chat;
   S.exchanges = (data.exchanges || []).map((x) => ({ ...x, status: (x.stats && x.stats.status) || 'completed', buffer: '' }));
+  S.uploads = data.uploads || []; S.pending = [];
   setUrl(S.chat.id);
-  renderPicker(); renderRecents(); renderNotice(data.history_error || ''); renderThread(true);
+  renderPicker(); renderRecents(); renderNotice(data.history_error || ''); renderThread(true); renderUploads();
   loadFiles();
   if (data.run && data.run.active) {
     S.busy = true;
@@ -727,11 +769,24 @@ function applyEvent(ev) {
 }
 function finishRun() {
   const chatId = S.run ? S.run.chatId : null;
+  const ranCode = !!(S.live && S.live.steps.some((s) => s.kind === 'code'));
   resetRun();
   renderThread(); renderComposer();
   S.chats = S.chats.map((c) => (c.id === chatId ? { ...c, running: false, updated_at: Date.now() / 1000 } : c));
   renderRecents();
-  if (S.chat && S.chat.id === chatId) loadFiles();
+  if (S.chat && S.chat.id === chatId) {
+    loadFiles();
+    if (ranCode) refreshExchanges(chatId);  // the saved turn has each step's output and any charts
+  }
+}
+async function refreshExchanges(chatId) {
+  let data;
+  try { data = await api('GET', `/ask/api/chats/${chatId}`); } catch (e) { return; }
+  if (!S.chat || S.chat.id !== chatId || S.busy || (data.run && data.run.active)) return;
+  const open = S.exchanges.map((x) => x.stepsOpen);
+  S.exchanges = (data.exchanges || []).map((x, i) => ({ ...x, status: (x.stats && x.stats.status) || 'completed',
+    buffer: '', stepsOpen: open[i] }));
+  renderThread();
 }
 async function stopRun() {
   if (!S.chat || !S.busy) return;
@@ -786,6 +841,8 @@ function exchangeHtml(ex, index) {
       body += '<div class="hint">The first question of the day can take a few minutes while the Databricks cluster starts.</div>';
     }
   }
+  body += (ex.charts || []).map((name) =>
+    `<div class="chart" data-chart="${esc(name)}"><div class="chart-msg">Loading chart…</div></div>`).join('');
   if (ex.status === 'cancelled') body += '<div class="stopped-note">Stopped.</div>';
   if (ex.error && ex.status !== 'cancelled') body += `<div class="err-box">${esc(ex.error)}</div>`;
   let meta = '';
@@ -818,6 +875,114 @@ function renderThread(forceScroll) {
   const stick = forceScroll || nearBottom();
   els.inner.innerHTML = (!S.chat && !S.exchanges.length) ? welcomeHtml() : S.exchanges.map(exchangeHtml).join('');
   if (stick) scrollToEnd();
+  drawCharts();
+}
+
+// ── charts (Plotly figures the agent saved; Plotly loads only when one is shown) ──
+const PLOTLY_SRC = 'https://cdn.plot.ly/plotly-2.35.2.min.js';
+const PLOTLY_SRI = 'sha384-cCVCZkAjYNxaYKbM8lsArLznDF/SvMFr1jcZrvOpSTCa0W40ZAdLzHCEulnUa5i7';
+// Surus red first; checked for color-blind and normal-vision separation against
+// each theme's page background. Blue is not second, so two series never read as R vs D.
+const COLORWAY = {
+  light: ['#C3262F', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#257de0', '#f47230', '#6a4ce2'],
+  dark: ['#E0444C', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#338ced', '#e76624', '#9887ef'],
+};
+// Plotly's own defaults, which px writes into every figure; they become the Surus colors.
+const PLOTLY_DEFAULTS = ['#636efa', '#ef553b', '#00cc96', '#ab63fa', '#ffa15a', '#19d3f3', '#ff6692', '#b6e880', '#ff97ff', '#fecb52'];
+const SEQUENTIAL = {
+  light: [[0, '#FBECEB'], [0.35, '#EF9A9E'], [0.7, '#C3262F'], [1, '#6E1015']],
+  dark: [[0, '#2A1517'], [0.35, '#7A1A20'], [0.7, '#E0444C'], [1, '#F7B5B8']],
+};
+let plotlyLoading = null;
+function loadPlotly() {
+  if (window.Plotly) return Promise.resolve(window.Plotly);
+  if (!plotlyLoading) {
+    plotlyLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = PLOTLY_SRC; s.integrity = PLOTLY_SRI; s.crossOrigin = 'anonymous';
+      s.onload = () => resolve(window.Plotly);
+      s.onerror = () => { plotlyLoading = null; reject(new Error('the chart library did not load')); };
+      document.head.appendChild(s);
+    });
+  }
+  return plotlyLoading;
+}
+function themeName() { return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'; }
+function recolor(data) {
+  const colors = COLORWAY[themeName()];
+  const swap = (c) => {
+    const i = typeof c === 'string' ? PLOTLY_DEFAULTS.indexOf(c.toLowerCase()) : -1;
+    return i < 0 ? c : colors[i % colors.length];
+  };
+  const isDefaultScale = (s) => Array.isArray(s) && s.length && Array.isArray(s[0]) && String(s[0][1]).toLowerCase() === '#0d0887';
+  return (data || []).map((t) => {
+    const trace = JSON.parse(JSON.stringify(t));
+    for (const part of ['marker', 'line']) {
+      if (trace[part] && trace[part].color != null) {
+        trace[part].color = Array.isArray(trace[part].color) ? trace[part].color.map(swap) : swap(trace[part].color);
+      }
+      if (trace[part] && isDefaultScale(trace[part].colorscale)) trace[part].colorscale = SEQUENTIAL[themeName()];
+    }
+    if (isDefaultScale(trace.colorscale)) trace.colorscale = SEQUENTIAL[themeName()];
+    if (trace.type === 'scatter' || !trace.type) {
+      trace.line = { width: 2, ...(trace.line || {}) };
+      trace.marker = { size: 8, ...(trace.marker || {}) };
+    }
+    return trace;
+  });
+}
+function themedLayout(layout) {
+  const css = getComputedStyle(document.documentElement);
+  const v = (n) => css.getPropertyValue(n).trim();
+  const l = JSON.parse(JSON.stringify(layout || {}));
+  delete l.template; delete l.width;  // the agent's styling gives way to the Surus theme
+  const title = typeof l.title === 'string' ? { text: l.title } : l.title;
+  Object.assign(l, {
+    autosize: true, height: l.height || (window.innerWidth < 600 ? 340 : 420),
+    paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+    font: { family: "'IBM Plex Sans','Helvetica Neue',Arial,sans-serif", size: 13, color: v('--text') },
+    colorway: COLORWAY[themeName()], bargap: l.bargap == null ? 0.25 : l.bargap,
+    barcornerradius: l.barcornerradius == null ? 4 : l.barcornerradius,
+    hoverlabel: { font: { family: "'IBM Plex Sans',sans-serif", size: 13 } },
+    margin: { l: 56, r: 24, t: title && title.text ? 56 : 24, b: 48, ...(l.margin || {}) },
+  });
+  if (title) l.title = { ...title, x: 0, xanchor: 'left', font: { size: 15, color: v('--ink'), ...(title.font || {}) } };
+  for (const key of new Set(['xaxis', 'yaxis', ...Object.keys(l).filter((k) => /^[xy]axis\d*$/.test(k))])) {
+    l[key] = { ...(l[key] || {}), gridcolor: v('--line'), zerolinecolor: v('--line-strong'), linecolor: v('--line-strong'),
+      tickfont: { color: v('--muted'), ...((l[key] || {}).tickfont || {}) } };
+  }
+  if (l.coloraxis && (!l.coloraxis.colorscale || String((l.coloraxis.colorscale[0] || [])[1]).toLowerCase() === '#0d0887')) {
+    l.coloraxis.colorscale = SEQUENTIAL[themeName()];
+  }
+  if (l.geo) l.geo = { ...l.geo, bgcolor: 'rgba(0,0,0,0)', landcolor: v('--surface-2'), lakecolor: v('--bg'), subunitcolor: v('--line-strong') };
+  return l;
+}
+async function drawCharts(force) {
+  const nodes = [...els.inner.querySelectorAll('.chart')].filter((n) => force || !n.dataset.drawn);
+  if (!nodes.length || !S.chat) return;
+  nodes.forEach((n) => { n.dataset.drawn = '1'; });
+  let Plotly;
+  try { Plotly = await loadPlotly(); } catch (e) {
+    nodes.forEach((n) => { n.innerHTML = `<div class="chart-msg">This chart could not be shown: ${esc(e.message)}.</div>`; });
+    return;
+  }
+  const chatId = S.chat.id;
+  for (const node of nodes) {
+    const name = node.dataset.chart;
+    try {
+      let fig = S.figures[name];
+      if (!fig) {
+        fig = await api('GET', `/ask/api/chats/${encodeURIComponent(chatId)}/charts/${encodeURIComponent(name)}`);
+        S.figures[name] = fig;
+      }
+      if (!node.isConnected) continue;
+      node.innerHTML = '';
+      await Plotly.newPlot(node, recolor(fig.data), themedLayout(fig.layout),
+        { responsive: true, displaylogo: false, modeBarButtonsToRemove: ['lasso2d', 'select2d'] });
+    } catch (e) {
+      if (node.isConnected) node.innerHTML = `<div class="chart-msg">This chart could not be shown (${esc(e.message)}).</div>`;
+    }
+  }
 }
 function renderLive() {
   if (!S.live) return;
@@ -831,6 +996,7 @@ function renderLive() {
 function renderComposer() {
   const agent = currentAgent();
   const ready = !!(agent && agent.ready);
+  els.attach.disabled = !ready;
   els.stop.hidden = !S.busy;
   els.send.hidden = S.busy;
   els.send.disabled = !ready || !els.input.value.trim();
@@ -855,6 +1021,96 @@ async function loadFiles() {
   els.files.hidden = !files.length;
   els.files.innerHTML = files.length ? '<span class="files-title">Files from this chat</span>' + files.map((f) =>
     `<a class="file" href="/ask/api/chats/${encodeURIComponent(chat.id)}/files/${encodeURIComponent(f.name)}" download="${esc(f.name)}">${FILE_ICON}${esc(f.name)}<small>${esc(fmtSize(f.size))}</small></a>`).join('') : '';
+}
+
+// ── uploads ──────────────────────────────────────────────────────────────────
+const MAX_UPLOADS = 5;
+const CSV_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h8"/></svg>';
+const X_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+function renderUploads() {
+  const done = S.uploads.map((u) => `<span class="chip" title="${esc(u.name)}">${CSV_ICON}<span class="chip-name">${esc(u.name)}</span>
+    <small>${Number(u.rows || 0).toLocaleString()} rows × ${u.columns} cols</small>
+    <button class="chip-x" data-action="remove-upload" data-name="${esc(u.name)}" aria-label="Remove ${esc(u.name)} from this chat">${X_ICON}</button></span>`);
+  const pending = S.pending.map((p, i) => p.error
+    ? `<span class="chip failed" role="alert"><span class="chip-name">${esc(p.error)}</span>
+        <button class="chip-x" data-action="dismiss-upload" data-index="${i}" aria-label="Dismiss">${X_ICON}</button></span>`
+    : `<span class="chip pending">${CSV_ICON}<span class="chip-name">${esc(p.name)}</span>
+        <small>${p.progress >= 100 ? 'Saving for the assistant…' : `Uploading ${p.progress}%`}</small></span>`);
+  const items = done.concat(pending);
+  els.uploads.hidden = !items.length;
+  els.uploads.innerHTML = items.join('');
+}
+function uploadName(name) {  // the server accepts letters, numbers, spaces and . _ ( ) -
+  let base = String(name || '').replace(/\.csv$/i, '').replace(/[^A-Za-z0-9 ._()-]/g, '_').replace(/^[^A-Za-z0-9]+/, '');
+  base = (base || 'upload').slice(0, 110);
+  return `${base}.csv`;
+}
+function putFile(chatId, name, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();  // fetch() cannot report upload progress
+    xhr.open('PUT', `/ask/api/chats/${encodeURIComponent(chatId)}/uploads/${encodeURIComponent(name)}`);
+    xhr.setRequestHeader('X-Mercury-Upload', '1');
+    xhr.setRequestHeader('Content-Type', 'text/csv');
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status === 401) { location.reload(); reject(new Error('Signing you in again…')); return; }
+      if (xhr.status >= 200 && xhr.status < 300 && data.upload) resolve(data);
+      else reject(new Error(data.error || `Upload failed (HTTP ${xhr.status}).`));
+    };
+    xhr.onerror = () => reject(new Error('Mercury could not be reached. Check your connection.'));
+    xhr.send(file);
+  });
+}
+async function uploadFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  const agent = currentAgent();
+  if (!agent || !agent.ready) { renderNotice(agent ? agent.reason : 'No assistant is available to you.'); return; }
+  if (!S.chat) {  // files uploaded before the first question still belong to the chat
+    try {
+      const res = await api('POST', '/ask/api/chats', { agent: S.agent });
+      S.chat = res.chat;
+      setUrl(S.chat.id);
+      upsertRecent(res.chat);
+      renderThread(); renderPicker();
+    } catch (e) { renderNotice(e.message); return; }
+  }
+  const chatId = S.chat.id;
+  for (const file of files) {
+    const name = uploadName(file.name);
+    const p = { name, progress: 0, error: '' };
+    S.pending.push(p);
+    if (!/\.csv$/i.test(file.name)) {
+      p.error = `${file.name}: only CSV files can be uploaded.`;
+      renderUploads();
+      continue;
+    }
+    renderUploads();
+    try {
+      const res = await putFile(chatId, name, file, (pct) => { p.progress = pct; renderUploads(); });
+      if (!S.chat || S.chat.id !== chatId) return;
+      S.pending = S.pending.filter((x) => x !== p);
+      const dropped = res.dropped || [];
+      S.uploads = S.uploads.filter((u) => u.name !== res.upload.name && !dropped.includes(u.name)).concat([res.upload]);
+      if (dropped.filter((n) => n !== res.upload.name).length) {
+        renderNotice(`Each chat keeps its ${MAX_UPLOADS} most recent files, so ${dropped.join(', ')} was removed.`);
+      }
+    } catch (e) {
+      p.error = `${name}: ${e.message}`;
+    }
+    renderUploads();
+  }
+}
+async function removeUpload(name) {
+  if (!S.chat) return;
+  try {
+    await api('DELETE', `/ask/api/chats/${encodeURIComponent(S.chat.id)}/uploads/${encodeURIComponent(name)}`);
+  } catch (e) { if (e.status !== 404) { renderNotice(e.message); return; } }
+  S.uploads = S.uploads.filter((u) => u.name !== name);
+  renderUploads();
 }
 
 // ── feedback ─────────────────────────────────────────────────────────────────
@@ -918,6 +1174,23 @@ $('theme-btn').addEventListener('click', () => {
   const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', next);
   store.set('mercury.theme', next);
+  drawCharts(true);  // charts carry the theme's colors
+});
+els.attach.addEventListener('click', () => els.fileInput.click());
+els.fileInput.addEventListener('change', () => { uploadFiles(els.fileInput.files); els.fileInput.value = ''; });
+els.uploads.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  if (btn.dataset.action === 'remove-upload') removeUpload(btn.dataset.name);
+  if (btn.dataset.action === 'dismiss-upload') { S.pending.splice(+btn.dataset.index, 1); renderUploads(); }
+});
+els.composer.addEventListener('dragover', (e) => {
+  if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); els.composer.classList.add('dragging'); }
+});
+els.composer.addEventListener('dragleave', () => els.composer.classList.remove('dragging'));
+els.composer.addEventListener('drop', (e) => {
+  els.composer.classList.remove('dragging');
+  if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); uploadFiles(e.dataTransfer.files); }
 });
 $('menu-btn').addEventListener('click', () => {
   const open = !document.body.classList.contains('side-open');

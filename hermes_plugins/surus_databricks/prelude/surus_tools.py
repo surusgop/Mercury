@@ -11,6 +11,7 @@ It is also importable locally so the sentinel constants and the pure-Python
 helpers can be unit-tested.
 
 Public helpers for the model:
+    load_csv(path)                    load a CSV the user uploaded (pandas)
     export_csv(df, "name.csv")        save a DataFrame and offer it for download
     match_to_voter_file(df, ...)      match an uploaded people list to a state voter file
     build_match_index(state)          (re)build the normalised voter index the matcher joins against
@@ -75,6 +76,14 @@ def _surus_load_csv(path, **read_csv_kwargs):
     except Exception as e:
         print(f"(warning: could not load {path}: {e})")
         return None
+
+
+def load_csv(path, **read_csv_kwargs):
+    """Load a CSV the user uploaded to this chat (its path is in your instructions) as pandas.
+    Columns are read as text, so ids and zip codes keep their leading zeros."""
+    read_csv_kwargs.setdefault("dtype", str)
+    read_csv_kwargs.setdefault("keep_default_na", False)
+    return _surus_load_csv(path, **read_csv_kwargs)
 
 
 def _surus_is_figure(obj):

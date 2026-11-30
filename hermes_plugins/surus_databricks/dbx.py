@@ -79,8 +79,8 @@ class DatabricksClient:
 
     # ── transport ─────────────────────────────────────────────────────────────
     def request(self, method: str, path: str, *, params: Optional[dict] = None, json: Any = None,
-                content: Optional[bytes] = None, raw: bool = False) -> Any:
-        headers = {"Authorization": f"Bearer {self._bearer()}"}
+                content: Any = None, raw: bool = False, headers: Optional[dict] = None) -> Any:
+        headers = {**(headers or {}), "Authorization": f"Bearer {self._bearer()}"}
         resp = self._http.request(method, f"{self.host}{path}", params=params, json=json,
                                   content=content, headers=headers)
         if resp.status_code >= 400:
@@ -171,6 +171,17 @@ class DatabricksClient:
     def upload(self, path: str, data: bytes) -> None:
         self.request("PUT", "/api/2.0/fs/files" + self._fs_path(path),
                      params={"overwrite": "true"}, content=data)
+
+    def upload_file(self, path: str, local_path, chunk: int = 1024 * 1024) -> None:
+        """Upload a local file to a Volume path, streamed (never all in memory)."""
+        def chunks():
+            with open(local_path, "rb") as fh:
+                while block := fh.read(chunk):
+                    yield block
+        # An explicit length: httpx would otherwise send a generator chunked.
+        size = os.path.getsize(local_path)
+        self.request("PUT", "/api/2.0/fs/files" + self._fs_path(path), params={"overwrite": "true"},
+                     content=chunks(), headers={"Content-Length": str(size), "Content-Type": "application/octet-stream"})
 
     def list_directory(self, path: str) -> list[dict]:
         """Entries of a Volume directory ([] when it does not exist yet)."""

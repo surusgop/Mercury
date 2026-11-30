@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -73,8 +74,23 @@ CREATE TABLE IF NOT EXISTS feedback (
     created_at REAL NOT NULL,
     PRIMARY KEY (chat_id, turn)
 );
+CREATE TABLE IF NOT EXISTS uploads (
+    chat_id     TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    rows        INTEGER,
+    columns     TEXT,            -- JSON list of column names
+    size        INTEGER,
+    volume_path TEXT,            -- where the cluster reads it
+    local_path  TEXT,            -- Mercury's copy (for tools that run outside the cluster)
+    created_at  REAL NOT NULL,
+    PRIMARY KEY (chat_id, name)
+);
 """
 
+UPLOAD_MAX_FILES = 5           # per chat, as in the old chatbot; the oldest is dropped
+UPLOAD_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,119}\.csv$", re.I)
+# The line the plugin adds to a tool result for each chart (executor.CHART_NOTE).
+CHART_RE = re.compile(r"Chart ([0-9a-f]{32}\.json) is shown to the user under your answer")
 TITLE_MAX = 80
 MESSAGE_MAX = 20_000
 STEP_OUTPUT_MAX = 4_000
@@ -201,8 +217,91 @@ class ChatStore:
         """Forget the chat. Its rows in `chats` stay, so usage logs written later
         for a turn still running in Hermes keep the owner's email."""
         with self._db() as db:
-            for table in ("chat_meta", "turns", "feedback"):
+            for table in ("chat_meta", "turns", "feedback", "uploads"):
                 db.execute(f"DELETE FROM {table} WHERE chat_id = ?", (chat_id,))
+
+    # ── uploads ───────────────────────────────────────────────────────────────
+    def add_upload(self, chat_id: str, *, name: str, rows: int, columns: list[str], size: int,
+                   volume_path: str, local_path: str, keep: int = UPLOAD_MAX_FILES) -> list[dict]:
+        """Record an upload (replacing one with the same name); returns the uploads
+        dropped to stay within `keep`, oldest first."""
+        now = time.time()
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO uploads (chat_id, name, rows, columns, size, volume_path,"
+                       " local_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (chat_id, name, rows, json.dumps(columns), size, volume_path, local_path, now))
+            rows_ = db.execute("SELECT * FROM uploads WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC",
+                               (chat_id,)).fetchall()
+            dropped = [self._upload(r) for r in rows_[keep:]]
+            for upload in dropped:
+                db.execute("DELETE FROM uploads WHERE chat_id = ? AND name = ?", (chat_id, upload["name"]))
+            db.execute("UPDATE chat_meta SET updated_at = ? WHERE chat_id = ?", (now, chat_id))
+        return list(reversed(dropped))
+
+    @staticmethod
+    def _upload(row) -> dict:
+        upload = dict(row)
+        try:
+            upload["columns"] = json.loads(upload.get("columns") or "[]")
+        except ValueError:
+            upload["columns"] = []
+        return upload
+
+    def uploads(self, chat_id: str) -> list[dict]:
+        """The chat's uploads, oldest first."""
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM uploads WHERE chat_id = ? ORDER BY created_at, rowid",
+                              (chat_id,)).fetchall()
+        return [self._upload(r) for r in rows]
+
+    def remove_upload(self, chat_id: str, name: str) -> Optional[dict]:
+        with self._db() as db:
+            row = db.execute("SELECT * FROM uploads WHERE chat_id = ? AND name = ?", (chat_id, name)).fetchone()
+            if row is None:
+                return None
+            db.execute("DELETE FROM uploads WHERE chat_id = ? AND name = ?", (chat_id, name))
+        return self._upload(row)
+
+
+def sniff_csv(path: Path) -> tuple[list[str], int]:
+    """(column names, data rows) of a CSV file; ValueError when it is not one."""
+    import csv
+    with open(path, "rb") as fh:
+        if b"\x00" in fh.read(65536):  # csv accepts NUL since Python 3.11; text files never have it
+            raise ValueError("this is a binary file (e.g. Excel), not a CSV; save it as CSV first")
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            with open(path, newline="", encoding=encoding) as fh:
+                reader = csv.reader(fh)
+                header = next(reader, None)
+                rows = sum(1 for row in reader if any(cell.strip() for cell in row))
+            break
+        except UnicodeDecodeError:
+            continue
+        except csv.Error as exc:
+            raise ValueError(f"this does not read as a CSV file ({exc})") from exc
+    else:
+        raise ValueError("this file's text encoding is not UTF-8 or Windows-1252")
+    columns = [c.strip() for c in (header or [])]
+    if not any(columns):
+        raise ValueError("the file is empty or has no header row")
+    return columns, rows
+
+
+def uploads_instructions(uploads: list[dict]) -> str:
+    """What the agent is told about the chat's uploads at the start of every turn."""
+    if not uploads:
+        return ""
+    lines = ["## Files the user uploaded to this chat",
+             "Load one with `df = load_csv(path)` (pandas, every column as text) or, for big files, "
+             "`spark.read.csv(path, header=True)`. To match a people list to a voter file, use "
+             "`match_to_voter_file(df, state=...)`. A file is not loaded in your session until you load it."]
+    for upload in uploads:
+        columns = upload.get("columns") or []
+        shown = ", ".join(str(c) for c in columns[:60]) + (f", … ({len(columns)} in all)" if len(columns) > 60 else "")
+        lines.append(f"- **{upload['name']}**: {int(upload.get('rows') or 0):,} rows × {len(columns)} columns. "
+                     f"Path: `{upload.get('volume_path')}`. Columns: {shown}")
+    return "\n".join(lines)
 
 
 # ── Hermes ────────────────────────────────────────────────────────────────────
@@ -295,12 +394,15 @@ class HermesAgentAPI:
     async def stop_run(self, agent: str, run_id: str) -> None:
         await self._request("POST", agent, f"/v1/runs/{run_id}/stop", body={}, ok=(200, 202))
 
-    async def stream_turn(self, agent: str, session_id: str, text: str) -> AsyncIterator[tuple[str, dict]]:
+    async def stream_turn(self, agent: str, session_id: str, text: str,
+                          system_message: str = "") -> AsyncIterator[tuple[str, dict]]:
         headers = {**self._headers(agent), "Accept": "text/event-stream"}
         timeout = httpx.Timeout(connect=5.0, read=STREAM_READ_TIMEOUT_S, write=30.0, pool=30.0)
+        # system_message is added to the agent's instructions for this turn only (not saved).
+        body = {"message": text, **({"system_message": system_message} if system_message else {})}
         try:
             async with self.client().stream("POST", self._url(agent, f"/api/sessions/{session_id}/chat/stream"),
-                                            json={"message": text}, headers=headers, timeout=timeout) as resp:
+                                            json=body, headers=headers, timeout=timeout) as resp:
                 if resp.status_code != 200:
                     raise HermesError(_hermes_error_text(resp.status_code, await resp.aread()),
                                       status=resp.status_code)
@@ -350,6 +452,7 @@ class Run:
     turn: int
     email: str
     text: str
+    system_message: str = ""
     key: str = field(default_factory=lambda: uuid.uuid4().hex)
     started: float = field(default_factory=time.monotonic)
     events: list = field(default_factory=list)
@@ -384,11 +487,12 @@ class RunManager:
         run = self.runs.get(chat_id)
         return run if run is not None and not run.done else None
 
-    def start(self, chat: dict, text: str) -> Run:
+    def start(self, chat: dict, text: str, system_message: str = "") -> Run:
         if self.active(chat["chat_id"]):
             raise Busy()
         run = Run(chat_id=chat["chat_id"], agent=chat["agent"], session_id=chat["session_id"],
-                  turn=int(chat.get("turns") or 0) + 1, email=chat["email"], text=text)
+                  turn=int(chat.get("turns") or 0) + 1, email=chat["email"], text=text,
+                  system_message=system_message)
         self.runs[run.chat_id] = run
         run.task = asyncio.create_task(self._drive(run))
         run.task.add_done_callback(lambda task: self._ended(run, task))
@@ -445,7 +549,7 @@ class RunManager:
         if run.stop_requested:  # stopped before Hermes was even asked
             turn["status"] = "cancelled"
             return
-        async for name, data in self.api.stream_turn(run.agent, run.session_id, run.text):
+        async for name, data in self.api.stream_turn(run.agent, run.session_id, run.text, run.system_message):
             if name == "run.started":
                 run.run_id = str(data.get("run_id") or "")
                 if not turn["started"]:
@@ -581,7 +685,7 @@ def history_view(messages: list[dict]) -> list[dict]:
         role = message.get("role")
         if role == "user":
             current = {"turn": len(exchanges) + 1, "user": _text_of(message.get("content")),
-                       "steps": [], "answer": ""}
+                       "steps": [], "answer": "", "charts": []}
             exchanges.append(current)
             continue
         if current is None:
@@ -609,6 +713,7 @@ def history_view(messages: list[dict]) -> list[dict]:
             if step is not None:
                 output = _text_of(message.get("content"))
                 step["output"] = _clip(output, STEP_OUTPUT_MAX)
+                current["charts"] += [c for c in CHART_RE.findall(output) if c not in current["charts"]]
                 if output.startswith("ERROR"):
                     step["status"] = "error"
                 elif output.startswith("Execution stopped by the user"):
@@ -625,8 +730,13 @@ class AskDeps:
     runs: RunManager
     api: HermesAgentAPI
     list_files: Callable[[list[str]], Awaitable[list[dict]]]
-    open_file: Callable[[list[str], str], Awaitable[Optional[tuple[httpx.Response, str]]]]
+    # (session ids, file name, "exports" | "charts") -> streaming response + name, or None
+    open_file: Callable[[list[str], str, str], Awaitable[Optional[tuple[httpx.Response, str]]]]
     feedback_sink: Callable[[str, dict], None]      # (agent, feedback row)
+    # (session id, file name, local path) -> the Volume path the cluster reads
+    put_upload: Callable[[str, str, Path], Awaitable[str]] = None
+    upload_dir: Path = None                         # Mercury's copies: <upload_dir>/<chat_id>/<name>
+    upload_max_bytes: int = 250 * 1024 * 1024
 
 
 def _error(message: str, status: int) -> JSONResponse:
@@ -648,6 +758,8 @@ class AskAPI:
             Route("/ask/api/chats/{chat_id}/feedback", self.feedback, methods=["POST"]),
             Route("/ask/api/chats/{chat_id}/files", self.files, methods=["GET"]),
             Route("/ask/api/chats/{chat_id}/files/{name}", self.file, methods=["GET"]),
+            Route("/ask/api/chats/{chat_id}/charts/{name}", self.chart, methods=["GET"]),
+            Route("/ask/api/chats/{chat_id}/uploads/{name}", self.upload, methods=["PUT", "DELETE"]),
         ]
 
     # ── helpers ───────────────────────────────────────────────────────────────
@@ -692,9 +804,17 @@ class AskAPI:
         return {"id": chat["chat_id"], "title": chat["title"] or "New chat", "agent": chat["agent"],
                 "updated_at": chat["updated_at"], "running": self.d.runs.active(chat["chat_id"]) is not None}
 
+    @staticmethod
+    def _upload_view(upload: dict) -> dict:
+        return {"name": upload["name"], "rows": upload.get("rows"), "columns": len(upload.get("columns") or []),
+                "size": upload.get("size"), "created_at": upload.get("created_at")}
+
     def _start(self, chat: dict, text: str) -> Response:
+        if not chat.get("title"):  # a chat started by uploading a file is named by its first question
+            self.d.store.rename(chat["chat_id"], text)
+            chat = {**chat, "title": clean_title(text)}
         try:
-            run = self.d.runs.start(chat, text)
+            run = self.d.runs.start(chat, text, uploads_instructions(self.d.store.uploads(chat["chat_id"])))
         except Busy:
             return _error("This chat is still answering. Stop it or wait for the reply.", 409)
         return JSONResponse({"chat": self._summary(chat), "run": {"key": run.key, "turn": run.turn}},
@@ -719,9 +839,11 @@ class AskAPI:
         body, err = await self._json(request)
         if err:
             return err
-        text, err = self._message(body)
-        if err:
-            return err
+        text = ""
+        if body.get("message") is not None:  # no message: an empty chat, e.g. to upload a file first
+            text, err = self._message(body)
+            if err:
+                return err
         agent = agents.get(str(body.get("agent") or "staff"))
         if agent is None:
             return _error("That assistant is not available to you.", 403)
@@ -733,6 +855,8 @@ class AskAPI:
         except HermesError as exc:
             return _error(str(exc), 503)
         chat = self.d.store.create(chat_id, user["email"], agent["id"], text)
+        if not text:
+            return JSONResponse({"chat": self._summary(chat)}, status_code=201)
         return self._start(chat, text)
 
     async def chat(self, request: Request) -> Response:
@@ -759,6 +883,9 @@ class AskAPI:
                 with suppress(HermesError):
                     await self.d.api.delete_session(chat["agent"], session_id)
             self.d.store.delete(chat_id)
+            if self.d.upload_dir is not None:
+                import shutil
+                shutil.rmtree(self.d.upload_dir / chat_id, ignore_errors=True)
             return JSONResponse({"deleted": True})
         history_error = ""
         try:
@@ -774,6 +901,7 @@ class AskAPI:
             exchange["rating"] = ratings.get(exchange["turn"])
         return JSONResponse({
             "chat": self._summary(chat), "exchanges": exchanges, "history_error": history_error,
+            "uploads": [self._upload_view(u) for u in self.d.store.uploads(chat_id)],
             "run": {"active": True, "key": run.key, "turn": run.turn} if run is not None else {"active": False}})
 
     async def send(self, request: Request) -> Response:
@@ -868,7 +996,7 @@ class AskAPI:
             return err
         name = request.path_params["name"]
         try:
-            opened = await self.d.open_file(self.d.store.session_ids(chat["chat_id"]), name)
+            opened = await self.d.open_file(self.d.store.session_ids(chat["chat_id"]), name, "exports")
         except Exception as exc:
             return _error(f"Could not download {name} ({type(exc).__name__}).", 502)
         if opened is None:
@@ -885,3 +1013,88 @@ class AskAPI:
             body = upstream.aiter_bytes()  # decoded, so its length is unknown
         return StreamingResponse(body, media_type=media, headers=headers,
                                  background=BackgroundTask(upstream.aclose))
+
+    async def chart(self, request: Request) -> Response:
+        """A chart the agent made (Plotly figure JSON), only by a name its answers mention."""
+        user, err = self._who(request)
+        if err:
+            return err
+        chat, err = self._owned(request, user)
+        if err:
+            return err
+        name = request.path_params["name"]
+        if not re.fullmatch(r"[0-9a-f]{32}\.json", name):
+            return _error("Chart not found.", 404)
+        try:
+            opened = await self.d.open_file(self.d.store.session_ids(chat["chat_id"]), name, "charts")
+        except Exception as exc:
+            return _error(f"Could not load the chart ({type(exc).__name__}).", 502)
+        if opened is None:
+            return _error("Chart not found.", 404)
+        upstream, _ = opened
+        try:
+            data = await upstream.aread()
+        finally:
+            await upstream.aclose()
+        return Response(data, media_type="application/json",
+                        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+    async def upload(self, request: Request) -> Response:
+        """PUT: add a CSV to the chat (raw body). DELETE: take it out of the chat."""
+        user, err = self._who(request)
+        if err:
+            return err
+        chat, err = self._owned(request, user)
+        if err:
+            return err
+        name, chat_id = request.path_params["name"], chat["chat_id"]
+        folder = self.d.upload_dir / chat_id
+        if request.method == "DELETE":
+            removed = self.d.store.remove_upload(chat_id, name)
+            if removed is None:
+                return _error("File not found.", 404)
+            (folder / name).unlink(missing_ok=True)
+            return JSONResponse({"removed": True})
+        # A custom header cannot be sent cross-site without a CORS preflight, so this
+        # (with SameSite=Lax cookies) keeps other sites from uploading into a chat.
+        if request.headers.get("x-mercury-upload") != "1":
+            return _error("Upload from the Mercury chat page.", 403)
+        if not UPLOAD_NAME_RE.match(name):
+            return _error("Upload a .csv file whose name uses letters, numbers, spaces, dots, dashes, "
+                          "underscores or brackets.", 400)
+        limit = self.d.upload_max_bytes
+        mb = limit // (1024 * 1024)
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            return _error(f"That file is larger than the {mb} MB limit.", 413)
+        folder.mkdir(parents=True, exist_ok=True)
+        part = folder / (name + ".part")
+        size = 0
+        try:
+            with open(part, "wb") as fh:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit:
+                        raise OverflowError
+                    fh.write(chunk)
+            columns, rows = await asyncio.to_thread(sniff_csv, part)  # big files: off the event loop
+            volume_path = await self.d.put_upload(chat["session_id"], name, part)
+        except OverflowError:
+            part.unlink(missing_ok=True)
+            return _error(f"That file is larger than the {mb} MB limit.", 413)
+        except ValueError as exc:
+            part.unlink(missing_ok=True)
+            return _error(f"{name}: {exc}.", 400)
+        except Exception as exc:  # Databricks unreachable or refused the file
+            part.unlink(missing_ok=True)
+            return _error(f"Could not save {name} for the assistant ({type(exc).__name__}: {exc}).", 502)
+        local = folder / name
+        os.replace(part, local)
+        dropped = self.d.store.add_upload(chat_id, name=name, rows=rows, columns=columns, size=size,
+                                          volume_path=volume_path, local_path=str(local))
+        for old in dropped:
+            if old["name"] != name:
+                (folder / old["name"]).unlink(missing_ok=True)
+        uploaded = next(u for u in self.d.store.uploads(chat_id) if u["name"] == name)
+        return JSONResponse({"upload": self._upload_view(uploaded), "dropped": [u["name"] for u in dropped]},
+                            status_code=201)
