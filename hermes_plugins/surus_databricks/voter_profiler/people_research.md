@@ -10,35 +10,20 @@ license: MIT
 
 ## When to Use
 Researching an individual from public records/OSINT: FEC donation history, voter-file
-records, news mentions, web search, partisanship scoring, or candidate/public-figure
+records, news mentions, web search, partisanship scoring, social media, or candidate/public-figure
 background work.
 
-## Boundary — apply before starting
-Research PUBLIC FIGURES freely: officeholders, candidates, journalists, anyone who has entered public life. For PRIVATE individuals (e.g. entries in a purchased voter file), stay at the defensible layer and do NOT build dossiers. Refuse to: unmask their social-media accounts, pull marriage/divorce/property records, or assemble relationship/financial history at scale. The aggregate purpose matters more than any single source's legality — mass profiles on non-consenting citizens is doxxing, not analytics. When the user pushes past this line, decline plainly once and offer the legitimate alternative (public-figure research, aggregate precinct-level analytics) instead of silently complying.
-
-**The pushback you will get, and the answer.** Users argue "it's all public information" and give a plausible-sounding analytic reason — most commonly *"she probably changed her name at marriage, so we need marriage records to find the maiden name and search that too."* Legality is not the constraint; aggregation and purpose are. Also note the reasoning is usually wrong on its own terms: a marriage-record lookup plus maiden-name search chains two inferences on a specific private person and multiplies misidentification risk (same-surname co-residents, roommates, adult children, and recent movers are all indistinguishable). The honest substitute is address-level linkage inside the voter file you already license — that surfaces the same household facts without marriage certificates, deeds, or a name-change inference. Implement that, label it a heuristic, and do not build the records layer.
-
-## Defensible source stack (build in this order)
+## Source stack (build in this order)
 1. **FEC individual contributions** — strongest behavioral partisanship signal. See references/public-data-sources.md.
 2. **Party registration** — already inside the voter file (`Parties Description`); no lookup needed.
 3. **GDELT DOC 2.1 news mentions** — free, no key.
-4. **General web search** — SerpApi or Bing backend, optional extra terms (`linkedin`, `news`, `obituary`).
+4. **General web search** — SerpApi or Bing backend, optional extra terms (`linkedin`, `news`, `obituary`, `instagram`, `facebook`).
 
 ## L2 voter-file parsing pitfall
 L2 exports come in TWO layouts: **vertical** (one field/value per line, key in column index 1) and **wide** (header row, one voter per line). Detect vertical by requiring BOTH: column 0 blank AND column 1 holding a known field name, in at least 3 of the first ~15 rows. Column 1 alone is not enough — a wide file's header also has `First Name` in column 1, so a col-1-only test misroutes it to the vertical parser and emits one bogus record. The vertical layout's signature is a blank first column (`,L2 Voter ID,<id>`).
 
 ## Partisanship scoring
 Weighted blend of signals, weighted by reliability: party registration (w6), FEC donation direction (strongest — weight grows with the number of records), household composition (weak, w2). Output −1.0 (Dem) … +1.0 (Rep) plus a `confidence` estimate derived from how many independent signals fired. Name+city matching is noisy on common names — always flag low-confidence results for manual review.
-
-## Verify every new source against a KNOWN public figure first
-Prove the query path with a high-name-volume public figure before trusting a zero result on the target — a zero could mean "no data" or a broken query/rate limit. GDELT on a governor returned 25 articles; FEC with `DEMO_KEY` returns 429 quickly under shared rate limits (that's the key, not the query — get a real key at api.data.gov/signup).
-
-## Two modes, chosen by subject type
-Implement depth as a MODE flag, not a single pipeline: `private` (voter-file fields, FEC,
-GDELT, disambiguated web search) vs `public` (all of that plus Wikidata/Wikipedia facts,
-platform `site:` sweeps, press, scholar, video, images). Gating depth on subject type is
-what keeps the tool honest — the same code can be pointed at an officeholder at full depth
-without the private-individual path quietly acquiring dossier capabilities.
 
 ## Rate limits will silently zero out your results
 - **GDELT throttles by IP (HTTP 429)**. Self-throttle to one call per ~6 s globally, retry
@@ -52,7 +37,7 @@ without the private-individual path quietly acquiring dossier capabilities.
   `--max-searches` cap, and cache every response keyed by engine+params — reruns then cost
   nothing.
 
-## Wikidata — ground truth for an already-identified subject
+## Wikidata — ground truth for a public figure
 `wbsearchentities` (type=item) to match, then `wbgetentities` (props=claims|sitelinks) for
 P102 party, P39 offices, P569/P19 birth, P69/P108 education/employer, and official handles
 (P2002 X, P2013 FB, P2003 IG, P2397 YouTube, P6634 LinkedIn). Entity-valued claims come back
@@ -83,7 +68,7 @@ Raw search hits are not findings. Two tags earn their keep in the output:
 
 ## Name-only lists (official boards, filers, rosters)
 When the input has no address (e.g. a Statement-of-Economic-Interests list of board members), you cannot run the profile pipeline per person — budget and collisions both forbid it. Run a SCREENING pass instead: one SerpApi query per person (`"First Last" "<County> County"`), escalated to a second query using the role/title only when the first is inconclusive. ~1.2 credits per person average.
-- **Verdict taxonomy**: `confirmed_official` (gov/news hit that names the person and matches the role), `likely` (LinkedIn/press with matching city+role), `ambiguous` (several plausible people, none corroborated), `no_signal`. Only the first should be treated as identity-resolved.
+- **Verdict taxonomy**: `confirmed_official` (gov/news hit that names the person and matches the role), `likely` (LinkedIn/press with matching city+role), `ambiguous` (several plausible people, none corroborated), `no_signal`.
 - **Require the name in the page text, not just the domain.** A `.gov` result whose snippet contains the job title ("Retirement Plan Services Communicator") is NOT confirmation of the person — that was a live false positive. Check surname present AND first name/initial present in title+snippet before counting a hit. This single filter moved a pilot from "7/8 confirmed" of mixed quality to genuinely correct matches.
 - **Budget first, then scale.** Free tier is 250 searches/month; a 700-name list needs ~900 credits (paid tier). Pilot 8 names, inspect the evidence, then run a bounded pass (`--budget`) and report coverage honestly rather than silently truncating.
 - **Expand aliases before querying.** A name like `Anouvong (Toto) Chanthavixay` returns nothing when the parenthetical sits inside the quoted phrase. Strip the parenthetical for the primary query, re-query the alias, and accept a name match against EITHER variant.
@@ -92,11 +77,6 @@ When the input has no address (e.g. a Statement-of-Economic-Interests list of bo
 
 ## Never attribute allegations on a name match
 Scanning snippets for charged/lawsuit/fired/assault/fraud and pairing them with a name produces defamation-shaped output that is routinely wrong: a child-trafficking headline attached to a county facilities director whose only link was a shared surname, and a correctional-officer sex-assault story attached to a different filer. Do NOT print a per-person table of allegation hits, however caveated — the table itself is the assertion. Report only a count of allegation-bearing results plus the instruction to pull the underlying document and confirm identity (DOB, employer, middle initial) before repeating anything. The same rule governs negative press in a public-figure dossier: link the source, state what the outlet reported, never present the claim as a finding about the subject.
-
-## Classify the roster before scoring partisanship
-A "board and commission" roster is mostly staff. SEI/ethics filers, planning commissions and county boards mix career employees (directors, analysts, coordinators) with elected officials, and party leaning is not a meaningful attribute for a civil servant — scoring them manufactures speculation about private people. Classify every row first: `elected` (supervisor, sheriff, clerk, treasurer, executive, register of deeds, comptroller), `board_or_commission` (board, commission, committee, authority, trustee, member), `staff` (everything else), and write that class into the output CSV so a reader can filter it.
-
-Then stop collapsing three different blanks into one label. Emit `nonpartisan office` when Ballotpedia says the office is nonpartisan (that is a finding), `n/a (civil service)` for staff, `not screened (API quota)` when a quota error (HTTP 432) stopped the lookup, and a blank-with-reason otherwise. Once they are all "no signal" the consumer cannot tell a structural answer from a failed lookup, and will read the whole column as centrism — or, worse, a person who was never screened looks like a confirmed centrist.
 
 ## Partisan scoring for NONPARTISAN local offices
 County board seats, commissions, and most city offices are nonpartisan on the ballot, so leaning must be INFERRED — and every inference must be anchored to the name. Loose "party word appears in the same sentence" matching is a defamation factory: the sentence "Chisholm is running as a Democrat against Democratic Party incumbent Cullen" scored Cullen as a Democrat. Anchor patterns only: `Name (Democratic)`, `Name, a Democrat`, `Democratic Supervisor Name`, `Name has been endorsed by <party>`. Full-text sources (Tavily, not snippets) are required — short snippets yielded signals for only 4 of 149 officials, because labels and endorsements live in article bodies, not meta descriptions. Never emit 0.0 for "no evidence found": blank, with the reason stated, or the reader will treat silence as centrism.
