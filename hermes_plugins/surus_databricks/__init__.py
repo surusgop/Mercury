@@ -72,9 +72,9 @@ SURUS_PROCEDURE_SCHEMA = {
 PEOPLE_RESEARCH_SCHEMA = {
     "name": "people_research_rules",
     "description": (
-        "Load the voter profiler's people-research rules: who may be researched and how deeply (public "
-        "figures vs private people), name-only screening, namesake guards, partisan scoring, and what "
-        "never to output. Load and follow them before running the voter profiler or discussing its results."
+        "Load the voter profiler's people-research rules: sources, name-only screening, namesake guards, "
+        "partisan scoring, and what never to output. Load and follow them before running the voter profiler "
+        "or discussing its results."
     ),
     "parameters": {"type": "object", "properties": {}},
 }
@@ -87,9 +87,11 @@ VOTER_PROFILER_RUN_SCHEMA = {
         "name or one name column, ideally position): web screening for identity, partisan leaning with its "
         "sources, and a voter-file match carrying each voter's state_file_id and external_id. "
         "kind='dossier': voter records (an L2 export, or a CSV with state_file_id or external_id columns, "
-        "such as a screening or match result): one dossier per person. Dossiers default to private mode "
-        "(voter-file fields and household linkage only); mode='public' adds web, press and Wikidata research "
-        "and is ONLY for public figures. Rerunning the same file, kind, state and county resumes that job; "
+        "such as a screening or match result): a full profile of every voter: voter-file fields, household, "
+        "FEC donations, news, web and social media (Facebook, Instagram, X, TikTok, LinkedIn...). Each web or "
+        "social hit is tagged 'likely theirs' (their name and their city or county) or 'same name' (may be a "
+        "namesake). depth sets searches per voter: quick ~3, standard ~4, deep ~12 (every platform searched "
+        "on its own). Rerunning the same file, kind, state and county resumes that job; "
         "only_verdicts=['ambiguous','no_signal','error'] re-attacks just those names. Tell the user the "
         "estimated cost this returns before or as it starts."
     ),
@@ -101,9 +103,10 @@ VOTER_PROFILER_RUN_SCHEMA = {
             "state": {"type": "string", "enum": ["IL", "WI", "MI"]},
             "county": {"type": "string", "description": "County the roster is about, e.g. 'Cook'. Omit for statewide."},
             "title": {"type": "string", "description": "Report title, e.g. 'Cook County board candidates'."},
-            "mode": {"type": "string", "enum": ["private", "public"], "description": "Dossiers only."},
-            "web_search": {"type": "boolean", "description": "Dossiers, private mode: add web search (mostly broker noise for private people)."},
-            "enrich": {"type": "boolean", "description": "Dossiers, private mode: add FEC donations and GDELT news."},
+            "depth": {"type": "string", "enum": ["quick", "standard", "deep"],
+                      "description": "Dossiers: searches per voter (quick ~3, standard ~4, deep ~12). Default standard."},
+            "extra_terms": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
+                            "description": "Dossiers: extra searches per voter, e.g. ['obituary', 'church']. One search each."},
             "deep_partisan": {"type": "boolean", "description": "Screening: two extra political searches per name."},
             "only_verdicts": {"type": "array", "items": {"type": "string",
                               "enum": ["confirmed_official", "likely", "ambiguous", "no_signal", "error"]}},

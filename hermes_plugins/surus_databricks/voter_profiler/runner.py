@@ -141,12 +141,19 @@ def spawn(job_dir):
     return proc.pid
 
 
+def _by_path(name):
+    """One of the profiler's modules, loaded by path, like runner.py itself: its generic
+    module names (match, parsers...) never join the gateway's sys.path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f"surus_voter_profiler_{name}", HERE / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def estimate(kind, path, options):
     """(people, rough SerpApi searches, rough Tavily calls) for the agent to tell the user."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("surus_voter_profiler_job", HERE / "job.py")
-    jobmod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(jobmod)  # by path, like runner.py itself: nothing joins sys.path
+    jobmod = _by_path("job")
     if kind == "screen":
         n = len(jobmod.load_roster(path))
         if options.get("limit"):
@@ -154,14 +161,17 @@ def estimate(kind, path, options):
         tavily_calls = n * ((1 if options.get("tavily") else 0) + (1 if options.get("ballotpedia") else 0)
                             + (2 if options.get("partisan_deep") else 0))
         return n, round(n * 1.2), tavily_calls
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
-        n = max(0, sum(1 for line in f if line.strip()) - 1)
-    searches = 0
-    if options.get("mode") == "public":
-        searches = n * 20
-    elif options.get("web_search"):
-        searches = n * 4
-    return n, searches, 0
+    try:  # an L2 export (one voter can span many lines in the vertical layout)
+        n = sum(1 for p in _by_path("parsers").parse_file(path) if p.get("full_name"))
+    except Exception:
+        n = 0
+    if not n:  # a list of voter ids: one per row
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            n = max(0, sum(1 for line in f if line.strip()) - 1)
+    if options.get("limit"):
+        n = min(n, int(options["limit"]))
+    each = _by_path("queryplan").per_person_cost(options.get("depth") or "standard", options.get("extra_terms"))
+    return n, n * each, 0
 
 
 def start(session_id, args):
@@ -179,7 +189,7 @@ def start(session_id, args):
     if path is None or not path.exists():
         listed = ", ".join(uploads) or "none"
         return f"ERROR: no uploaded file named {file!r} in this chat. Uploaded files: {listed}."
-    if kind == "screen" and not os.environ.get("SERPAPI_KEY"):
+    if not os.environ.get("SERPAPI_KEY"):
         return "ERROR: the voter profiler needs SERPAPI_KEY set in Mercury's Railway variables."
     options = {
         "tavily": bool(os.environ.get("TAVILY_API_KEY")), "ballotpedia": bool(os.environ.get("TAVILY_API_KEY")),
@@ -187,8 +197,6 @@ def start(session_id, args):
         "only_verdicts": [str(v) for v in (args.get("only_verdicts") or [])],
         "limit": int(args["limit"]) if args.get("limit") else None,
         "budget": int(args["budget"]) if args.get("budget") else None,
-        "mode": "public" if args.get("mode") == "public" else "private",
-        "web_search": bool(args.get("web_search")), "enrich": bool(args.get("enrich")),
         "extra_terms": [str(t) for t in (args.get("extra_terms") or [])][:5],
         "depth": args.get("depth") if args.get("depth") in ("quick", "standard", "deep") else "standard",
     }
@@ -223,9 +231,14 @@ def start(session_id, args):
     if kind == "screen" and not options["tavily"]:
         lines.append("TAVILY_API_KEY is not set, so pages are not read in full and Ballotpedia is skipped: "
                      "fewer names will be confirmed and fewer will get a partisan signal.")
-    if kind == "screen" and not options["fec"]:
+    if not options["fec"]:
         lines.append("FEC_API_KEY is not set, so donation history is not used.")
-    lines.append("It runs in the background (roughly 3 seconds per name). Check progress with voter_profiler_status; "
+    if kind == "dossier":
+        lines.append(f"Each voter gets the full profile at {options['depth']} depth: voter file and household, "
+                     "FEC, news, web and social media. Web and social hits are tagged 'likely theirs' (their "
+                     "name and their city or county) or 'same name' (could be a namesake).")
+    pace = "roughly 3 seconds per name" if kind == "screen" else "roughly 10 to 30 seconds per voter"
+    lines.append(f"It runs in the background ({pace}). Check progress with voter_profiler_status; "
                  "the results appear under 'Files from this chat' when it finishes.")
     return "\n".join(lines) + f" (pid {pid})"
 

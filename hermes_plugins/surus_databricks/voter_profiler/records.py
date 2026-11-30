@@ -130,12 +130,57 @@ def wikipedia_summary(title):
         return {"error": str(e)}
 
 
+def birth_years(qids):
+    """{qid: {birth years}} for a batch of entities, in one call."""
+    params = {"action": "wbgetentities", "ids": "|".join(qids[:50]), "format": "json", "props": "claims"}
+    data = _get(WIKIDATA_API + "?" + urllib.parse.urlencode(params))
+    out = {}
+    for qid, ent in (data.get("entities") or {}).items():
+        for c in (ent.get("claims") or {}).get("P569", []):
+            t = str((((c.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}).get("time") or "")
+            if t.lstrip("+-")[:4].isdigit():
+                out.setdefault(qid, set()).add(int(t.lstrip("+-")[:4]))
+    return out
+
+
+def voter_profile(name, birth_year):
+    """The Wikidata entry for a voter, only when it is born the voter's year.
+
+    A name search returns the famous namesakes first (a county clerk "matched" a
+    senator and two historical figures), so a match is accepted only when its
+    birth year agrees with the voter file. Most voters have no entry at all."""
+    if not birth_year:
+        return {"status": "no_match", "detail": {"reason": "no birth year in the voter record to confirm a match"}}
+    found = wikidata_lookup(name)
+    if found.get("error") == "no wikidata match":
+        return {"status": "no_match", "detail": {"reason": "no Wikidata entry with this name"}}
+    if found.get("error"):
+        return {"status": "error", "detail": found}
+    qids = [c["id"] for c in found.get("candidates") or []]
+    try:
+        years = birth_years(qids)
+    except Exception as e:
+        return {"status": "error", "detail": {"error": str(e)}}
+    same = [q for q in qids if any(abs(y - int(birth_year)) <= 1 for y in years.get(q, ()))]
+    if not same:
+        return {"status": "no_match",
+                "detail": {"reason": f"Wikidata has people named {name}, none born around {birth_year}",
+                           "candidates": found.get("candidates")}}
+    return _entity_profile({**found, "entity_id": same[0]})
+
+
 def public_figure_profile(name):
     """Wikidata match + resolved facts + Wikipedia lede."""
     match = wikidata_lookup(name)
     if match.get("error"):
         return {"status": "no_match", "detail": match}
+    return _entity_profile(match)
+
+
+def _entity_profile(match):
     det = entity_details(match["entity_id"])
+    if det.get("error"):
+        return {"status": "error", "detail": det}
 
     # Resolve entity refs in facts to labels
     ids = []
