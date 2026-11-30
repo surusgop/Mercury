@@ -304,6 +304,37 @@ def uploads_instructions(uploads: list[dict]) -> str:
     return "\n".join(lines)
 
 
+JOB_STALE_S = 15 * 60  # a "running" voter-profiler job with no heartbeat this long has died
+
+
+def profiler_jobs(jobs_dir: Optional[Path], chat_id: str, limit: int = 5) -> list[dict]:
+    """The voter profiler's jobs for a chat (see voter_profiler/runner.py), newest first."""
+    if jobs_dir is None or not Path(jobs_dir).is_dir():
+        return []
+    found = []
+    for d in Path(jobs_dir).iterdir():
+        try:
+            spec = json.loads((d / "job.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if spec.get("chat_id") != chat_id:
+            continue
+        try:
+            status = json.loads((d / "status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            status = {}
+        state = status.get("state") or "queued"
+        if state == "running" and time.time() - float(status.get("heartbeat") or 0) > JOB_STALE_S:
+            state = "interrupted"
+        found.append({"id": spec.get("id"), "kind": spec.get("kind"), "file": spec.get("input_name"),
+                      "requested_at": spec.get("requested_at"), "state": state, "phase": status.get("phase"),
+                      "done": status.get("done"), "total": status.get("total"), "searches": status.get("searches"),
+                      "message": status.get("message"), "outputs": status.get("outputs") or [],
+                      "error": status.get("error"), "finished_at": status.get("finished_at")})
+    found.sort(key=lambda j: float(j.get("requested_at") or 0), reverse=True)
+    return found[:limit]
+
+
 # ── Hermes ────────────────────────────────────────────────────────────────────
 class HermesError(RuntimeError):
     def __init__(self, message: str, status: Optional[int] = None):
@@ -427,6 +458,19 @@ def _tool_code(args: Any) -> str:
     return code if isinstance(code, str) else ""
 
 
+def _tool_args(args: Any) -> str:
+    """A short readable form of a non-code tool's arguments (e.g. the voter profiler's)."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return args[:400]
+    if not isinstance(args, dict) or not args:
+        return ""
+    text = json.dumps(args, ensure_ascii=False, indent=1)
+    return text if len(text) <= 400 else text[:400] + " …"
+
+
 def slim_event(name: str, data: dict) -> dict:
     """Only what the page needs from one Hermes stream event."""
     if name == "assistant.delta":
@@ -434,7 +478,9 @@ def slim_event(name: str, data: dict) -> dict:
     if name == "assistant.commentary":
         return {"text": str(data.get("text") or ""), "already_streamed": bool(data.get("already_streamed"))}
     if name == "tool.started":
-        return {"tool": str(data.get("tool_name") or ""), "code": _tool_code(data.get("args"))}
+        code = _tool_code(data.get("args"))
+        return {"tool": str(data.get("tool_name") or ""), "code": code,
+                **({} if code else {"args": _tool_args(data.get("args"))})}
     if name in ("tool.completed", "tool.failed"):
         return {"tool": str(data.get("tool_name") or "")}
     if name == "assistant.completed":
@@ -700,8 +746,10 @@ def history_view(messages: list[dict]) -> list[dict]:
                     if not isinstance(call, dict):
                         continue
                     fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                    raw_args = fn.get("arguments", call.get("arguments"))
+                    code = _tool_code(raw_args)
                     step = {"kind": "code", "tool": fn.get("name") or call.get("name") or "",
-                            "code": _tool_code(fn.get("arguments", call.get("arguments"))),
+                            "code": code, "args": "" if code else _tool_args(raw_args),
                             "output": None, "status": "done"}
                     current["steps"].append(step)
                     if call.get("id"):
@@ -737,6 +785,7 @@ class AskDeps:
     put_upload: Callable[[str, str, Path], Awaitable[str]] = None
     upload_dir: Path = None                         # Mercury's copies: <upload_dir>/<chat_id>/<name>
     upload_max_bytes: int = 250 * 1024 * 1024
+    jobs_dir: Path = None                           # the voter profiler's jobs (job.json + status.json each)
 
 
 def _error(message: str, status: int) -> JSONResponse:
@@ -760,6 +809,7 @@ class AskAPI:
             Route("/ask/api/chats/{chat_id}/files/{name}", self.file, methods=["GET"]),
             Route("/ask/api/chats/{chat_id}/charts/{name}", self.chart, methods=["GET"]),
             Route("/ask/api/chats/{chat_id}/uploads/{name}", self.upload, methods=["PUT", "DELETE"]),
+            Route("/ask/api/chats/{chat_id}/jobs", self.jobs, methods=["GET"]),
         ]
 
     # ── helpers ───────────────────────────────────────────────────────────────
@@ -1013,6 +1063,17 @@ class AskAPI:
             body = upstream.aiter_bytes()  # decoded, so its length is unknown
         return StreamingResponse(body, media_type=media, headers=headers,
                                  background=BackgroundTask(upstream.aclose))
+
+    async def jobs(self, request: Request) -> Response:
+        """The voter profiler's background jobs for this chat, newest first."""
+        user, err = self._who(request)
+        if err:
+            return err
+        chat, err = self._owned(request, user)
+        if err:
+            return err
+        return JSONResponse({"jobs": profiler_jobs(self.d.jobs_dir, chat["chat_id"])},
+                            headers={"Cache-Control": "no-store"})
 
     async def chart(self, request: Request) -> Response:
         """A chart the agent made (Plotly figure JSON), only by a name its answers mention."""

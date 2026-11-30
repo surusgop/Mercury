@@ -343,8 +343,12 @@ class RegistrationTests(TempDirTest):
     def test_staff_gets_execute_python_and_the_logging_hooks(self):
         reg = self.register("staff", {"DATABRICKS_HOST": "h", "DATABRICKS_TOKEN": "t",
                                       "MERCURY_DIR": str(self.dir / "mercury")})
-        self.assertEqual(set(reg["tools"]), {"execute_python"})
+        self.assertEqual(set(reg["tools"]), {"execute_python", "voter_profiler_run", "voter_profiler_status",
+                                             "people_research_rules"})
         self.assertEqual(reg["tools"]["execute_python"]["toolset"], "surus_databricks")
+        self.assertEqual({reg["tools"][t]["toolset"] for t in ("voter_profiler_run", "voter_profiler_status",
+                                                              "people_research_rules")}, {"surus_profiler"})
+        self.assertNotIn("voter_profiler_run", self.register("optimizer", {})["tools"])
         self.assertEqual(set(reg["hooks"]), {"pre_llm_call", "post_api_request", "api_request_error",
                                              "post_tool_call", "post_llm_call", "on_session_end"})
 
