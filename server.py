@@ -354,7 +354,8 @@ ENV_VARS = [
     ("ADMIN_PASSWORD",           "Admin password",           "admin",     True),
 ]
 
-SECRET_KEYS  = {k for k, _, _, s in ENV_VARS if s}
+# API_SERVER_KEY is not a Setup field; Mercury writes it (see _sync_api_server_key_into_env).
+SECRET_KEYS  = {k for k, _, _, s in ENV_VARS if s} | {"API_SERVER_KEY"}
 PROVIDER_KEYS = [k for k, _, c, _ in ENV_VARS if c == "provider"]
 # Display names for the admin UI, straight from the registry above.
 ENV_LABELS = {k: l for k, l, _, _ in ENV_VARS}
@@ -1985,6 +1986,43 @@ def hermes_api_server_key() -> str:
     return _persisted_secret(MERCURY_DIR / "api_server_key")
 
 
+def _sync_api_server_key_into_env() -> None:
+    """Put the API server key in HERMES_HOME/.env as well as the process env.
+
+    A multiplexing gateway reads each profile's credentials, the default
+    profile's API_SERVER_KEY included, only from that profile's .env, never
+    from the process env. Without the key in the file the API server never
+    starts, and the /ask chat gets "Hermes is not reachable". Runs at every
+    start and after every Setup save, before Hermes (re)starts."""
+    key = hermes_api_server_key()
+    env = read_env(ENV_FILE)
+    if env.get("API_SERVER_KEY") != key:
+        env["API_SERVER_KEY"] = key
+        write_env(ENV_FILE, env)
+        print("[agents] saved the API server key in .env so Hermes starts its API server", flush=True)
+
+
+_api_server_report_task: asyncio.Task | None = None
+
+
+async def _report_api_server(timeout_s: float = 180.0, every_s: float = 5.0) -> bool:
+    """Say in the deploy log whether the agents' API server came up; the /ask chat needs it."""
+    where = f"{HERMES_API_SERVER_HOST}:{HERMES_API_SERVER_PORT}"
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            await get_http_client().get(f"http://{where}/health", timeout=5.0)
+            print(f"[agents] Hermes API server is up on {where}; the /ask chat can reach the agents", flush=True)
+            return True
+        except httpx.HTTPError:
+            pass
+        if time.monotonic() >= deadline:
+            print(f"[agents] WARNING: nothing answers on {where} after {int(timeout_s)} s, so the /ask chat "
+                  "cannot reach the agents. Look for [api_server] lines from Hermes above.", flush=True)
+            return False
+        await asyncio.sleep(every_s)
+
+
 def surus_agent_api_key(name: str) -> str:
     """The profile's own API_SERVER_KEY, which authenticates /p/<name>/ requests."""
     return read_env(surus_agent_home(name) / ".env").get("API_SERVER_KEY", "")
@@ -2098,6 +2136,11 @@ async def provision_surus_agents() -> None:
         print("[agents] Databricks is not configured (DATABRICKS_HOST and a token or service "
               "principal); the Surus agents stay off", flush=True)
         return
+    try:
+        _sync_api_server_key_into_env()
+    except OSError as exc:
+        print(f"[agents] could not save the API server key in {ENV_FILE}: {exc}; "
+              "the /ask chat will not reach the agents", flush=True)
     for name in SURUS_AGENT_TOOLSETS:
         state = surus_agents_status["agents"].setdefault(name, {})
         try:
@@ -5567,6 +5610,9 @@ async def _initialize_hermes(mode: str = "startup"):
             if is_config_complete():
                 if await gw.start() is False:
                     raise RuntimeError("Gateway could not start. Check Logs.")
+                if surus_agents_status.get("enabled"):
+                    global _api_server_report_task
+                    _api_server_report_task = asyncio.create_task(_report_api_server())
             else:
                 print("[server] Configure a provider and model in Setup to start the gateway.", flush=True)
         except Exception as exc:
