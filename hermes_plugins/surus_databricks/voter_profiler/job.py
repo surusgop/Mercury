@@ -420,6 +420,19 @@ def run_dossiers(job):
 
 
 # ── delivery ──────────────────────────────────────────────────────────────────
+def check_databricks():
+    """Before any paid search: the voter-file match and the delivery both need Databricks,
+    so a job that can't use it stops here instead of after the searches are spent."""
+    if os.environ.get("VOTER_PROFILER_NO_UPLOAD"):
+        return
+    import cluster
+    try:
+        cluster.executor()
+    except Exception as exc:
+        raise RuntimeError(f"the profiler job can't use Databricks ({type(exc).__name__}: {exc}); "
+                           "nothing was searched") from exc
+
+
 def deliver(job, paths):
     """Copy the deliverables to the chat's files (the Volume exports folder)."""
     import cluster
@@ -438,6 +451,7 @@ def main(job_dir):
     import jurisdiction
     try:
         jurisdiction.configure(job.spec.get("state") or "", job.spec.get("county"))
+        check_databricks()
         if job.spec["kind"] == "screen":
             paths, result = run_screen(job)
         elif job.spec["kind"] == "dossier":

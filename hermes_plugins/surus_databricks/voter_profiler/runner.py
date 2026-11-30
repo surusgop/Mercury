@@ -109,10 +109,25 @@ def running_count():
     return sum(1 for d in root.iterdir() if read_status(d).get("state") in ("queued", "running"))
 
 
+def _import_path():
+    """The gateway's own import path, for the job process.
+
+    Hermes' launcher starts a bare interpreter (sys.executable) and adds its packages
+    (httpx and the rest) to sys.path inside the gateway process at boot. A job started
+    on that interpreter sees none of them unless it is handed the same path, and the
+    Databricks client the job uses for the voter file and the delivery needs httpx."""
+    seen, entries = set(), []
+    for entry in sys.path:
+        if entry and os.path.isabs(entry) and entry not in seen:
+            seen.add(entry)
+            entries.append(entry)
+    return os.pathsep.join(entries)
+
+
 def _env():
     env = {k: os.environ[k] for k in ENV_PASSTHROUGH if os.environ.get(k)}
-    env.update(VOTER_PROFILER_CACHE=str(home() / "cache"), VOTER_PROFILER_HOME=str(home()),
-               PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    env.update(PYTHONPATH=_import_path(), VOTER_PROFILER_CACHE=str(home() / "cache"),
+               VOTER_PROFILER_HOME=str(home()), PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     return env
 
 

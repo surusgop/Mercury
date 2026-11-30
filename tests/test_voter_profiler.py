@@ -9,6 +9,7 @@ import csv
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import types
@@ -212,6 +213,20 @@ class JobTests(unittest.TestCase):
         report = (job_dir / "out" / "people_screening_report.md").read_text(encoding="utf-8")
         self.assertIn("voter-file match failed", report)
 
+    def test_a_job_that_cannot_use_databricks_stops_before_any_search(self):
+        os.environ.pop("VOTER_PROFILER_NO_UPLOAD")  # restored by setUp's patch.dict
+
+        def unusable():
+            raise ModuleNotFoundError("No module named 'httpx'")
+        with patch.object(cluster, "executor", unusable):
+            job_dir = self.make_job("screen", ROSTER)
+            self.assertEqual(jobmod.main(job_dir), 1)
+        status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(status["state"], "failed")
+        self.assertIn("No module named 'httpx'", status["error"])
+        self.assertIn("nothing was searched", status["error"])
+        self.assertEqual(self.calls, [])  # no SerpApi credit spent
+
     def test_a_bad_roster_fails_with_a_reason(self):
         job_dir = self.make_job("screen", "Zip,Count\n60601,3\n")
         self.assertEqual(jobmod.main(job_dir), 1)
@@ -356,8 +371,26 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("SERPAPI_KEY", self.run_tool())
         self.assertEqual(self.spawned, [])
 
-    def test_the_rules_tool_returns_the_boundary(self):
-        self.assertIn("Boundary", plugin.people_research_rules({}))
+    def test_the_rules_tool_returns_the_skill_text(self):
+        rules = plugin.people_research_rules({})
+        self.assertIn("name: people-research", rules)
+        self.assertIn("Never attribute allegations on a name match", rules)
+
+    def test_the_job_process_can_import_what_the_gateway_imports(self):
+        # Hermes' launcher starts a bare interpreter and adds its packages (httpx...) to
+        # sys.path inside the gateway process. The job runs on that same interpreter, so it
+        # must be handed the gateway's path or the Databricks client can't be imported.
+        site = Path(self.tmp.name) / "gateway-site-packages"
+        site.mkdir()
+        (site / "vp_gateway_only.py").write_text("VALUE = 'reachable'\n", encoding="utf-8")
+        with patch.object(sys, "path", [*sys.path, str(site), ""]):
+            env = self.runner._env()
+        if os.name == "nt":  # Windows Python can't start without it; Linux doesn't need it
+            env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        probe = subprocess.run([sys.executable, "-c", "import vp_gateway_only; print(vp_gateway_only.VALUE)"],
+                               env=env, cwd=self.tmp.name, capture_output=True, text=True, timeout=120)
+        self.assertEqual(probe.stdout.strip(), "reachable", probe.stderr)
+        self.assertNotIn("", env["PYTHONPATH"].split(os.pathsep))  # no cwd-relative entries
 
 
 class TranscriptToolStepTests(unittest.TestCase):
