@@ -1,64 +1,65 @@
-"""Query plans per research mode.
+"""The web searches run for each voter.
 
-private  -- defensible layer for people who have NOT entered public life:
-            general web search with strong disambiguation, no platform
-            targeting, no records fishing. Costs ~4-6 SerpApi searches.
-public   -- public figures only: identity, platform footprint, professional,
-            press, scholarship, video, images. Costs ~12-18 searches.
+Every voter gets the same profile: identity on the open web, news, and social
+media. `depth` sets how many searches that takes (each SerpApi query is one
+credit):
+
+  quick     identity, news, one combined social-media search          ~3
+  standard  quick + LinkedIn on its own                               ~4
+  deep      identity (2 pages), news, each platform on its own, video ~12
+
+Every query carries the voter's city, so a common name doesn't return every
+namesake in the country. Extra terms (e.g. "obituary", "church") add one
+search each.
 """
 
 PLATFORMS = {
-    "linkedin": 'site:linkedin.com/in "{name}"',
-    "facebook": 'site:facebook.com "{name}"',
-    "instagram": 'site:instagram.com "{name}"',
-    "x_twitter": '(site:x.com OR site:twitter.com) "{name}"',
-    "tiktok": 'site:tiktok.com "{name}"',
-    "github": 'site:github.com "{name}"',
-    "reddit": 'site:reddit.com "{name}"',
-    "youtube": 'site:youtube.com "{name}"',
+    "linkedin": 'site:linkedin.com/in "{name}" {city}',
+    "facebook": 'site:facebook.com "{name}" {city}',
+    "instagram": 'site:instagram.com "{name}" {city}',
+    "x_twitter": '(site:x.com OR site:twitter.com) "{name}" {city}',
+    "tiktok": 'site:tiktok.com "{name}" {city}',
+    "reddit": 'site:reddit.com "{name}" {city}',
+    "youtube": 'site:youtube.com "{name}" {city}',
+    "nextdoor": 'site:nextdoor.com "{name}" {city}',
 }
 
+# One search across the main platforms (quick and standard depth).
+SOCIAL = ('"{name}" {city} (site:facebook.com OR site:instagram.com OR site:x.com OR site:twitter.com '
+          'OR site:tiktok.com OR site:nextdoor.com)')
 
-PLATFORM_TERMS = {"linkedin", "facebook", "instagram", "twitter", "x.com", "tiktok",
-                  "github", "reddit", "youtube", "social", "profile", "handle"}
-
-
-def private_plan(person, extra_terms=None):
-    """Disambiguated general web search -- identity confirmation only.
-
-    Platform targeting is excluded by construction: private mode does not
-    resolve social accounts, so platform-ish extra terms are filtered out
-    rather than quietly turning into a profile sweep.
-    """
-    base = f'"{person["full_name"]}" "{person["city"]}" {person["state"]}'.strip()
-    plan = [
-        ("identity", {"engine": "google", "q": base, "pages": 1}),
-        ("identity_loose", {"engine": "google",
-                            "q": f'"{person["full_name"]}" {person["state"]}', "pages": 1}),
-    ]
-    safe_terms = [t for t in (extra_terms or [])
-                  if t.lower().strip() not in PLATFORM_TERMS and "site:" not in t.lower()]
-    for t in safe_terms[:2]:
-        plan.append((f"term_{t}", {"engine": "google", "q": f'{base} {t}', "pages": 1}))
-    return plan
+DEPTHS = ("quick", "standard", "deep")
+MAX_EXTRA_TERMS = 5
 
 
-def public_plan(person, extra_terms=None):
+def profile_plan(person, extra_terms=None, depth="standard"):
+    depth = depth if depth in DEPTHS else "standard"
     name = person["full_name"]
-    city_state = f'{person["city"]} {person["state"]}'.strip()
-    base = f'"{name}" {city_state}'.strip()
+    city = (person.get("city") or "").strip()
+    state = (person.get("state") or "").strip()
+    base = " ".join(x for x in (f'"{name}"', f'"{city}"' if city else "", state) if x)
     plan = [
-        ("identity", {"engine": "google", "q": base, "pages": 2}),
-        ("news", {"engine": "google_news", "q": f'"{name}"', "pages": 1}),
-        ("scholar", {"engine": "google_scholar", "q": f'"{name}"'}),
-        ("video", {"engine": "youtube", "q": f'"{name}"'}),
-        ("images", {"engine": "google_images", "q": f'"{name}" {city_state}'.strip()}),
+        ("identity", {"engine": "google", "q": base, "pages": 2 if depth == "deep" else 1}),
+        ("news", {"engine": "google_news", "q": " ".join(x for x in (f'"{name}"', city or state) if x)}),
     ]
-    for label, tpl in PLATFORMS.items():
-        plan.append((f"platform_{label}", {"engine": "google", "q": tpl.format(name=name), "pages": 1}))
-    for t in (extra_terms or []):
-        plan.append((f"term_{t}", {"engine": "google", "q": f'{base} {t}', "pages": 1}))
+    if depth == "deep":
+        for label, tpl in PLATFORMS.items():
+            plan.append((f"platform_{label}", {"engine": "google",
+                                               "q": tpl.format(name=name, city=city or state).strip()}))
+        plan.append(("video", {"engine": "youtube", "q": " ".join(x for x in (f'"{name}"', city) if x)}))
+    else:
+        plan.append(("platform_social", {"engine": "google", "q": SOCIAL.format(name=name, city=city or state)}))
+        if depth == "standard":
+            plan.append(("platform_linkedin", {"engine": "google",
+                                               "q": PLATFORMS["linkedin"].format(name=name, city=city or state)}))
+    for t in [str(t).strip() for t in (extra_terms or []) if str(t).strip()][:MAX_EXTRA_TERMS]:
+        plan.append((f"term_{t}", {"engine": "google", "q": f"{base} {t}"}))
     return plan
+
+
+def per_person_cost(depth="standard", extra_terms=None):
+    """Searches one voter costs at this depth (before cache hits)."""
+    return estimate_cost(profile_plan({"full_name": "x", "city": "y", "state": "z"}, extra_terms, depth))
 
 
 def estimate_cost(plan):

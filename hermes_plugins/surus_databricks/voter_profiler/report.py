@@ -1,4 +1,6 @@
-"""Render a profile dict as a readable markdown dossier."""
+"""Render a profile dict as a readable markdown dossier, and its summary-CSV row."""
+import re
+
 import gdelt
 
 
@@ -38,21 +40,93 @@ def _source_flag(url):
 
 
 HANDLE_KEY = {"x_twitter": "twitter", "youtube": "youtube_channel"}
+KIND_TAG = {"own-official": "✔ own", "likely": "~ likely theirs", "same-name": "? same name",
+            "mention": "· mention"}
+KIND_ORDER = ["own-official", "likely", "same-name", "mention"]
+SECTION = {"identity": "Web", "news": "Google News", "video": "YouTube",
+           "platform_social": "Social media (Facebook, Instagram, X, TikTok, Nextdoor)",
+           "platform_linkedin": "LinkedIn", "platform_facebook": "Facebook", "platform_instagram": "Instagram",
+           "platform_x_twitter": "X / Twitter", "platform_tiktok": "TikTok", "platform_reddit": "Reddit",
+           "platform_youtube": "YouTube channel", "platform_nextdoor": "Nextdoor"}
 
 
-def _account_kind(label, url, profile):
-    """Classify a platform-sweep hit: the subject's own account vs a mention."""
-    key = label.replace("platform_", "")
-    key = HANDLE_KEY.get(key, key)
-    u = url.lower()
-    handles = _official_handles(profile)
-    for h in handles.get(key, []) + handles.get("official_website", []):
-        if h and len(h) > 3 and h.replace("https://", "").replace("http://", "") in u:
-            return "own-official"
-    for tok in _name_tokens(profile["person"]["full_name"]):
-        if len(tok) > 5 and tok in u:
-            return "own-likely"
-    return "mention"
+def _section(label):
+    return SECTION.get(label) or (f'Search: "{label[5:]}"' if label.startswith("term_") else label)
+
+
+def _place_words(person):
+    """Words that tie a page to this voter's place: city, "<county> county", ZIP."""
+    words = []
+    city = (person.get("city") or "").strip().lower()
+    if len(city) > 2:
+        words.append(city)
+    county = (person.get("county") or "").strip().lower()
+    if len(county) > 2:
+        words.append(county if county.endswith("county") else f"{county} county")
+    z = str(person.get("zip") or "")[:5]
+    if len(z) == 5 and z.isdigit():
+        words.append(z)
+    return words
+
+
+def _has(text, word):
+    return re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])", text) is not None
+
+
+def hit_kind(label, result, profile):
+    """Whose page is this? own-official (a Wikidata handle), likely (their name and
+    their place), same-name (the name but not their place: maybe a namesake), or mention."""
+    p = profile["person"]
+    url = (result.get("url") or "").lower()
+    text = f"{result.get('title') or ''} {result.get('snippet') or ''}".lower()
+    for hs in _official_handles(profile).values():
+        for h in hs:
+            h = h.replace("https://", "").replace("http://", "").strip("/")
+            if len(h) > 3 and h in url:
+                return "own-official"
+    first, last = (p.get("first_name") or "").lower(), (p.get("last_name") or "").lower()
+    named = (bool(last) and _has(text, last) and (not first or _has(text, first))) or any(
+        len(tok) > 5 and tok in url for tok in _name_tokens(p["full_name"]))
+    if not named:
+        return "mention"
+    placed = any(_has(text, w) or (not w.isdigit() and w.replace(" ", "") in url) for w in _place_words(p))
+    return "likely" if placed else "same-name"
+
+
+def web_hits(profile):
+    """Every non-broker web result with its kind, in plan order."""
+    out = []
+    for label, res in (profile.get("web") or {}).items():
+        if isinstance(res, dict):
+            for r in res.get("results") or []:
+                if r.get("url") and _source_flag(r["url"]) != "⚠ broker":
+                    out.append((label, r, hit_kind(label, r, profile)))
+    return out
+
+
+def summary_row(profile):
+    """One line of the dossier summary CSV."""
+    p = profile.get("person") or {}
+    s = profile.get("partisanship") or {}
+    fec = profile.get("fec") or {}
+    rec = profile.get("records") or {}
+    hits = web_hits(profile)
+    theirs = ("own-official", "likely")
+    likely = list(dict.fromkeys(r["url"] for _, r, k in hits if k in theirs))
+    social = list(dict.fromkeys(r["url"] for lbl, r, k in hits if lbl.startswith("platform_") and k in theirs))
+    return {
+        "state_file_id": p.get("state_file_id", ""), "external_id": p.get("external_id") or p.get("voter_id", ""),
+        "name": p.get("full_name"), "age": p.get("age", ""), "city": p.get("city"), "county": p.get("county", ""),
+        "state": p.get("state"), "registered_party": p.get("registered_party"),
+        "co_residents": len((profile.get("household") or {}).get("co_residents") or []),
+        "wikidata": (rec.get("entity") or {}).get("qid", "") if rec.get("status") == "matched" else "",
+        "fec_dem": fec.get("dem_total", 0), "fec_rep": fec.get("rep_total", 0),
+        "news_mentions": ((profile.get("news") or {}).get("stats") or {}).get("count", 0),
+        "likely_theirs": len(likely), "same_name_only": sum(1 for _, _, k in hits if k == "same-name"),
+        "social_profiles": " | ".join(social[:5]), "top_links": " | ".join(likely[:5]),
+        "score": s.get("score"), "label": s.get("label"), "confidence": s.get("confidence"),
+        "caveats": " | ".join(profile.get("caveats") or []),
+    }
 
 
 def render(profile) -> str:
@@ -68,10 +142,10 @@ def render(profile) -> str:
     L = []
     L.append(f"# {p['full_name']}\n")
     meta = [f"**Voter ID:** {p['voter_id']}" if p.get("voter_id") else None,
+            f"**State file ID:** {p['state_file_id']}" if p.get("state_file_id") else None,
             f"**Location:** {p['city']}, {p['state']} {p['zip']}".strip(),
             f"**Age:** {p['age']}" if p.get("age") else None,
-            f"**Gender:** {p['gender']}" if p.get("gender") else None,
-            f"**Mode:** {profile.get('mode', 'private')}"]
+            f"**Gender:** {p['gender']}" if p.get("gender") else None]
     L.append(" · ".join(m for m in meta if m) + "\n")
 
     if rec.get("status") == "matched":
@@ -97,8 +171,7 @@ def render(profile) -> str:
 
     fec = profile.get("fec") or {}
     if fec.get("skipped"):
-        L.append("\n**FEC contributions:** not run (private mode defaults to voter-file "
-                 "only; add `--enrich` to query FEC).")
+        L.append(f"\n**FEC contributions:** not run ({fec.get('reason') or 'skipped'}).")
     elif fec.get("error"):
         L.append(f"\n**FEC contributions:** lookup FAILED ({fec['error']}) — treat as "
                  f"unknown, not as \"no donations\".")
@@ -149,9 +222,8 @@ def render(profile) -> str:
         L.append(f"\n_{hh.get('method', '')}_\n")
 
     L.append("## News footprint (GDELT)\n")
-    if news.get("skipped"):
-        L.append("_Not run — private mode defaults to voter-file only; add `--enrich` "
-                 "to query GDELT/FEC._\n")
+    if news.get("error"):
+        L.append(f"_GDELT lookup FAILED ({news['error']}) — news coverage is unknown, not absent._\n")
     else:
         st = news.get("stats") or {}
         L.append(f"- **Articles:** {st.get('count', 0)} across {st.get('unique_domains', 0)} outlets "
@@ -179,42 +251,26 @@ def render(profile) -> str:
             for a in news["articles"][:10]:
                 L.append(f"- [{a['title'][:90]}]({a['url']}) — {a['domain']}, {a.get('seendate', '')}")
 
-    L.append("\n## Web presence\n")
+    L.append("\n## Web, news and social media\n")
     if web:
         for label, res in web.items():
             if isinstance(res, dict) and res.get("results"):
-                L.append(f"\n**{label}** ({len(res['results'])})")
-                if label.startswith("platform_"):
-                    kinds = {}
-                    listing = res["results"]
-                    if not label.startswith("platform_"):
-                        # Broker aggregator pages match surname+city, not identity;
-                        # they're counted in the caveats rather than listed as hits.
-                        listing = [r for r in listing if _source_flag(r.get("url", "")) != "⚠ broker"]
-                    for r in listing[:5]:
-                        k = _account_kind(label, r["url"], profile)
-                        kinds[k] = kinds.get(k, 0) + 1
-                    L.append(f"_own account {kinds.get('own-official', 0)} (Wikidata handle) · "
-                             f"likely own {kinds.get('own-likely', 0)} · "
-                             f"third-party mentions {kinds.get('mention', 0)}_")
-                shown = [r for r in res["results"] if _source_flag(r["url"]) != "⚠ broker"]
+                shown = [r for r in res["results"] if r.get("url") and _source_flag(r["url"]) != "⚠ broker"]
                 hidden = len(res["results"]) - len(shown)
-                for r in shown[:5]:
+                kinds = [hit_kind(label, r, profile) for r in shown]
+                L.append(f"\n**{_section(label)}** ({len(res['results'])}) — likely theirs "
+                         f"{kinds.count('likely') + kinds.count('own-official')} · same name only "
+                         f"{kinds.count('same-name')} · other {kinds.count('mention')}")
+                ranked = sorted(zip(shown, kinds), key=lambda rk: KIND_ORDER.index(rk[1]))
+                for r, k in ranked[:8]:
                     snip = (r.get("snippet") or "")[:140]
-                    tags = []
-                    if label.startswith("platform_"):
-                        k = _account_kind(label, r["url"], profile)
-                        tags.append({"own-official": "✔ own", "own-likely": "~ own",
-                                     "mention": "· mention"}[k])
-                    sf = _source_flag(r["url"])
-                    if sf:
-                        tags.append(sf)
-                    prefix = f"[{' | '.join(tags)}] " if tags else ""
-                    L.append(f"- {prefix}[{r['title'][:80]}]({r['url']}) — {snip}")
+                    tags = [KIND_TAG[k]] + ([_source_flag(r["url"])] if _source_flag(r["url"]) else [])
+                    title = (r.get("title") or r["url"])[:80]
+                    L.append(f"- [{' | '.join(tags)}] [{title}]({r['url']}) — {snip}")
                 if hidden:
                     L.append(f"- _({hidden} data-broker hit(s) suppressed — see caveats)_")
             elif isinstance(res, dict) and res.get("error"):
-                L.append(f"\n**{label}:** error — {res['error']}")
+                L.append(f"\n**{_section(label)}:** lookup FAILED — {res['error']} (unknown, not \"nothing found\")")
     else:
         L.append("_Web search skipped._")
 
@@ -233,7 +289,6 @@ def render(profile) -> str:
         for c in caveats:
             L.append(f"- {c}")
 
-    L.append("\n---\n_Generated by voter-profiler from public records. "
-             "Not an FCRA consumer report; no marriage, property, or other "
-             "personal-records lookup was performed._")
+    L.append("\n---\n_Generated by voter-profiler from the voter file and public sources. "
+             "Not an FCRA consumer report: not for employment, credit, housing or insurance decisions._")
     return "\n".join(L)

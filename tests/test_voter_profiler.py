@@ -25,10 +25,13 @@ for path in (str(ROOT), str(VP), str(Path(__file__).parent)):
         sys.path.insert(0, path)
 
 import cluster  # noqa: E402  (the profiler's modules import each other by plain name)
+import gdelt  # noqa: E402
 import job as jobmod  # noqa: E402
 import jurisdiction  # noqa: E402
 import match  # noqa: E402
 import merge_final  # noqa: E402
+import queryplan  # noqa: E402
+import records  # noqa: E402
 import screening  # noqa: E402
 import serpapi  # noqa: E402
 import tavily  # noqa: E402
@@ -124,6 +127,52 @@ class RosterTests(unittest.TestCase):
             people = jobmod.load_roster(p)
             self.assertEqual([(x["first"], x["last"], x["city"]) for x in people],
                              [("Ann", "Lee", "Evanston"), ("Bo", "Ray", "")])
+
+
+class ProfilePlanTests(unittest.TestCase):
+    PERSON = {"full_name": "Ann Lee", "city": "Evanston", "state": "IL"}
+
+    def test_depth_sets_the_searches_per_voter_and_every_query_carries_the_city(self):
+        for depth, cost in (("quick", 3), ("standard", 4), ("deep", 12)):
+            plan = queryplan.profile_plan(self.PERSON, None, depth)
+            self.assertEqual(queryplan.estimate_cost(plan), cost, depth)
+            self.assertEqual(queryplan.per_person_cost(depth), cost)
+            self.assertTrue(all("Evanston" in spec["q"] for _, spec in plan), plan)
+        deep = dict(queryplan.profile_plan(self.PERSON, None, "deep"))
+        for platform in ("facebook", "instagram", "x_twitter", "tiktok", "linkedin", "nextdoor"):
+            self.assertIn(f"platform_{platform}", deep)
+        plan = queryplan.profile_plan(self.PERSON, ["obituary", "church"], "quick")
+        self.assertEqual(queryplan.estimate_cost(plan), 5)
+        self.assertEqual(dict(plan)["term_obituary"]["q"], '"Ann Lee" "Evanston" IL obituary')
+
+
+class WikidataBirthYearTests(unittest.TestCase):
+    """A Wikidata name search returns famous namesakes first: only the voter's birth year confirms one."""
+
+    def setUp(self):
+        import urllib.parse
+
+        def get(url):
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(url).query).items()}
+            if q["action"] == "wbsearchentities":
+                return {"search": [{"id": "Q1", "label": "Ann Lee", "description": "American politician"},
+                                   {"id": "Q2", "label": "Ann Lee", "description": "American chef"}]}
+            if q["props"] == "claims":
+                return {"entities": {
+                    "Q1": {"claims": {"P569": [{"mainsnak": {"datavalue": {"value": {"time": "+1950-02-01T00:00:00Z"}}}}]}},
+                    "Q2": {"claims": {"P569": [{"mainsnak": {"datavalue": {"value": {"time": "+1970-06-01T00:00:00Z"}}}}]}}}}
+            qid = q["ids"]
+            return {"entities": {qid: {"claims": {}, "labels": {"en": {"value": "Ann Lee"}},
+                                       "descriptions": {"en": {"value": "American chef"}}, "sitelinks": {}}}}
+        patcher = patch.object(records, "_get", get)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_only_the_entry_born_the_voters_year_is_accepted(self):
+        got = records.voter_profile("Ann Lee", 1970)
+        self.assertEqual((got["status"], got["entity"]["qid"]), ("matched", "Q2"))
+        self.assertEqual(records.voter_profile("Ann Lee", 1990)["status"], "no_match")
+        self.assertEqual(records.voter_profile("Ann Lee", None)["status"], "no_match")
 
 
 def fake_google(q, pages=1, **_):
@@ -234,30 +283,79 @@ class JobTests(unittest.TestCase):
         self.assertEqual(status["state"], "failed")
         self.assertIn("no names found", status["error"])
 
-    def test_dossiers_from_voter_ids_stay_private_and_link_households(self):
+    def fake_profile_sources(self):
+        """GDELT, Wikidata, Google News and YouTube, faked; Google itself is faked in setUp."""
+        self.wikidata, self.news_queries = [], []
+        fakes = (
+            (gdelt, "articles", lambda *a, **k: {"articles": [], "stats": {"count": 0, "unique_domains": 0,
+                                                                              "per_query": {"q": 0}}}),
+            (gdelt, "timeline", lambda *a, **k: {"series": []}),
+            (gdelt, "tone_distribution", lambda *a, **k: {}),
+            (records, "voter_profile", lambda name, year: (self.wikidata.append((name, year)),
+                                                           {"status": "no_match", "detail": {}})[1]),
+            (serpapi, "google_news", lambda q, pages=1, **k: (self.news_queries.append(q), {"results": [
+                {"url": "https://news.example/bake-off", "title": "Ann Lee wins the bake-off",
+                 "snippet": "Chicago resident Ann Lee took first place"}]})[1]),
+            (serpapi, "youtube", lambda q, **k: {"results": []}),
+        )
+        for target, name, fake in fakes:
+            patcher = patch.object(target, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_dossiers_profile_every_voter_with_news_and_social_media(self):
         target = voter("ANN", "LEE", "SF1", "LALIL1", address="1 MAIN ST")
         partner = voter("JO", "KIM", "SF9", "LALIL9", address="1 MAIN ST", born="1972-03-03")
 
         def rows_for(sql):
             return [target] if "IN (" in sql else [target, partner]
         self.fake_cluster(rows_for)
-        job_dir = self.make_job("dossier", "first,last,voter_state_file_id\nAnn,Lee,SF1\n")
-        self.assertEqual(jobmod.main(job_dir), 0)
+        self.fake_profile_sources()
+
+        def google(q, pages=1, **_):
+            self.calls.append(q)
+            if "site:facebook.com" in q:
+                return {"results": [
+                    {"url": "https://www.facebook.com/ann.lee.4521", "title": "Ann Lee - Chicago, Illinois",
+                     "snippet": "Ann Lee lives in Chicago, Illinois. Works at the Field Museum."},
+                    {"url": "https://www.instagram.com/annlee_atx", "title": "Ann Lee (@annlee_atx)",
+                     "snippet": "Ann Lee. Austin, Texas. Coffee and dogs."}]}
+            if q.startswith('"ANN LEE" "CHICAGO"'):
+                return {"results": [{"url": "https://www.whitepages.com/name/Ann-Lee/Chicago-IL",
+                                     "title": "Ann Lee, Chicago", "snippet": "Ann Lee, age 55"}]}
+            return {"results": []}
+        with patch.object(serpapi, "google", google):
+            job_dir = self.make_job("dossier", "first,last,voter_state_file_id\nAnn,Lee,SF1\n")
+            self.assertEqual(jobmod.main(job_dir), 0)
         self.assertIn("state_file_id IN ('SF1')", self.queries[0])
         self.assertIn("`registered_address.address1` = '1 MAIN ST'", self.queries[1])
-        self.assertEqual(self.calls, [])  # private mode: no web searches
+        # standard depth: identity, one social search across the platforms, LinkedIn; plus Google News
+        self.assertEqual(len(self.calls), 3)
+        self.assertTrue(all("CHICAGO" in q for q in self.calls + self.news_queries), self.calls)
+        self.assertTrue(any("site:linkedin.com/in" in q for q in self.calls))
+        self.assertEqual(self.wikidata, [("ANN LEE", 1970)])  # birth year from the voter file
         out = job_dir / "out"
-        rows = list(csv.DictReader(open(out / "people_dossier_summary.csv", encoding="utf-8")))
-        self.assertEqual((rows[0]["state_file_id"], rows[0]["external_id"], rows[0]["mode"], rows[0]["co_residents"]),
-                         ("SF1", "LALIL1", "private", "1"))
-        self.assertIn("omits platform-account unmasking", rows[0]["caveats"])
+        (row,) = list(csv.DictReader(open(out / "people_dossier_summary.csv", encoding="utf-8")))
+        self.assertEqual((row["state_file_id"], row["external_id"], row["co_residents"]), ("SF1", "LALIL1", "1"))
+        self.assertEqual((row["likely_theirs"], row["same_name_only"]), ("2", "1"))
+        self.assertEqual(row["social_profiles"], "https://www.facebook.com/ann.lee.4521")
+        self.assertIn("https://news.example/bake-off", row["top_links"])
+        self.assertNotIn("mode", row)
+        dossier = (out / "dossiers" / "LALIL1.md").read_text(encoding="utf-8")
+        self.assertIn("[~ likely theirs] [Ann Lee - Chicago, Illinois]", dossier)
+        self.assertIn("[? same name] [Ann Lee (@annlee_atx)]", dossier)
+        self.assertIn("1 data-broker hit(s) suppressed", dossier)
+        self.assertNotIn("private mode", dossier.lower())
         names = zipfile.ZipFile(out / "people_dossiers.zip").namelist()
         self.assertEqual(sorted(names), ["LALIL1.json", "LALIL1.md"])
+        status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual((status["result"]["depth"], status["result"]["searches"]), ("standard", 4))
 
     def test_dossiers_from_an_l2_export_get_their_state_file_ids(self):
         self.fake_cluster(lambda sql: [{"external_id": "LALIL7", "state_file_id": "SF7"}])
         l2 = ("L2 Voter ID,First Name,Last Name,Residence Address Line,Residence City,State,Zip\n"
               "LALIL7,Ann,Lee,1 Main St,Chicago,IL,60601\n")
+        self.fake_profile_sources()
         job_dir = self.make_job("dossier", l2)
         self.assertEqual(jobmod.main(job_dir), 0)
         self.assertIn("external_id IN ('LALIL7')", self.queries[0])
@@ -375,6 +473,15 @@ class RunnerTests(unittest.TestCase):
         rules = plugin.people_research_rules({})
         self.assertIn("name: people-research", rules)
         self.assertIn("Never attribute allegations on a name match", rules)
+
+    def test_a_dossier_estimate_counts_voters_and_the_depth(self):
+        export = Path(self.tmp.name) / "export.csv"
+        export.write_text("L2 Voter ID,First Name,Last Name,Residence City,State\n"
+                          "LALIL1,Ann,Lee,Chicago,IL\nLALIL2,Bo,Ray,Chicago,IL\n", encoding="utf-8")
+        self.assertEqual(self.runner.estimate("dossier", str(export), {"depth": "deep"}), (2, 24, 0))
+        self.assertEqual(self.runner.estimate("dossier", str(export), {"depth": "quick", "extra_terms": ["obituary"]}),
+                         (2, 8, 0))
+        self.assertEqual(self.runner.estimate("dossier", str(export), {"limit": 1}), (1, 4, 0))
 
     def test_the_job_process_can_import_what_the_gateway_imports(self):
         # Hermes' launcher starts a bare interpreter and adds its packages (httpx...) to

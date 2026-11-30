@@ -13,8 +13,8 @@ Two kinds of job:
            leaning with its reasons, and a conservative voter-file match carrying the
            state file id and external (L2) id. The SEI workflow, for any IL/WI/MI county.
   dossier  voter records (an L2 export, or a list of state file / external ids):
-           profiler.py's dossiers. Private mode by default; public mode only for people
-           who are public figures.
+           a full profile for every voter (profiler.py): voter file and household,
+           FEC, news, web and social media; `depth` sets the searches per voter.
 
 When a job finishes, its deliverables are copied to the chat's files on the Volume,
 where the chat page lists them.
@@ -287,16 +287,16 @@ VOTER_COLS = """state_file_id, external_id, first_name, middle_name, last_name, 
 
 def _person_from_voter(v):
     """A voter-file row in the shape parsers.normalize() gives an L2 export row."""
-    age = ""
+    age, born = "", ""
     b = str(v.get("birthdate") or "")
     if b[:4].isdigit():
-        age = str(time.gmtime().tm_year - int(b[:4]))
+        born, age = b[:4], str(time.gmtime().tm_year - int(b[:4]))
     first, last = v.get("first_name") or "", v.get("last_name") or ""
     return {"voter_id": v.get("external_id") or "", "state_file_id": v.get("state_file_id") or "",
             "external_id": v.get("external_id") or "", "first_name": first, "middle_name": v.get("middle_name") or "",
             "last_name": last, "full_name": " ".join(x for x in (first, last) if x),
             "address": v.get("address1") or "", "city": v.get("city") or "", "state": v.get("state") or "",
-            "zip": v.get("zip") or "", "gender": v.get("sex") or "", "age": age,
+            "zip": v.get("zip") or "", "gender": v.get("sex") or "", "age": age, "birth_year": born,
             # No party registration in IL, WI or MI: a party column would be modeled; leave it out.
             "registered_party": "", "reg_date": str(v.get("registered_at") or ""), "county": v.get("county") or "",
             "precinct": v.get("precinct") or "", "household_parties": "", "raw": {}}
@@ -354,22 +354,22 @@ def _with_state_ids(job, people):
 
 
 def run_dossiers(job):
+    """A full profile for every voter: voter file and household, Wikidata, FEC, news,
+    and web and social-media searches (`depth` sets how many searches each costs)."""
     import profiler
     import queryplan
     import report
     import serpapi
 
     opts = job.spec.get("options") or {}
-    mode = "public" if opts.get("mode") == "public" else "private"
+    depth = opts.get("depth") if opts.get("depth") in queryplan.DEPTHS else "standard"
     job.save(phase="loading", message="Reading the voter records")
     people, records = load_people(job)
     if opts.get("limit"):
         people = people[:int(opts["limit"])]
     folder = job.out / "dossiers"
     folder.mkdir(exist_ok=True)
-    do_web = bool(opts.get("web_search")) or mode == "public"
-    enrich = bool(opts.get("enrich")) or mode == "public"
-    extra_terms = [str(t) for t in (opts.get("extra_terms") or [])][:5]
+    extra_terms = [str(t) for t in (opts.get("extra_terms") or [])][:queryplan.MAX_EXTRA_TERMS]
     summary, spent = [], 0
     job.save(phase="dossiers", total=len(people), done=0, searches=0, message=f"Profiling {len(people)} people")
     for i, person in enumerate(people, 1):
@@ -378,33 +378,19 @@ def run_dossiers(job):
         if path.exists():  # resumed run: already done
             profile = json.loads(path.read_text(encoding="utf-8"))
         else:
-            plan_fn = queryplan.public_plan if mode == "public" else queryplan.private_plan
-            est = queryplan.estimate_cost(plan_fn(person, extra_terms)) if do_web else 0
+            est = queryplan.estimate_cost(queryplan.profile_plan(person, extra_terms, depth))
             if opts.get("budget") and spent + est > int(opts["budget"]):
                 job.save(message=f"Stopped at the budget of {opts['budget']} searches")
                 break
-            profile = profiler.build_profile(person, mode=mode, extra_terms=extra_terms, do_web=do_web,
-                                             delay=float(opts.get("delay", 1.2)),
-                                             depth=opts.get("depth") or "standard",
-                                             all_records=records, enrich=enrich)
+            profile = profiler.build_profile(person, extra_terms=extra_terms, do_web=True,
+                                             delay=float(opts.get("delay", 1.2)), depth=depth,
+                                             all_records=records, fec_lookup=bool(opts.get("fec")))
             spent += est
             path.write_text(json.dumps(profile, indent=2, default=str), encoding="utf-8")
             (folder / f"{vid}.md").write_text(report.render(profile), encoding="utf-8")
-        s = profile.get("partisanship") or {}
-        p = profile.get("person") or person
-        summary.append({
-            "state_file_id": p.get("state_file_id", ""), "external_id": p.get("external_id") or p.get("voter_id", ""),
-            "name": p.get("full_name"), "mode": mode, "city": p.get("city"), "state": p.get("state"),
-            "registered_party": p.get("registered_party"),
-            "fec_dem": (profile.get("fec") or {}).get("dem_total", 0),
-            "fec_rep": (profile.get("fec") or {}).get("rep_total", 0),
-            "news_mentions": ((profile.get("news") or {}).get("stats") or {}).get("count", 0),
-            "co_residents": len((profile.get("household") or {}).get("co_residents") or []),
-            "score": s.get("score"), "label": s.get("label"), "confidence": s.get("confidence"),
-            "caveats": " | ".join(profile.get("caveats") or []),
-        })
+        summary.append(report.summary_row(profile))
         job.save(done=i, searches=spent, cache_hits=serpapi.stats().get("cache_hits", 0),
-                 message=f"Profiled {p.get('full_name')}")
+                 message=f"Profiled {(profile.get('person') or person).get('full_name')}")
     csv_path = job.out / f"{job.stem}_dossier_summary.csv"
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         fields = list(summary[0].keys()) if summary else ["state_file_id", "external_id", "name"]
@@ -415,7 +401,8 @@ def run_dossiers(job):
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(folder.iterdir()):
             z.write(f, f.name)
-    return [csv_path, zip_path], {"people": len(summary), "mode": mode, "searches": spent,
+    return [csv_path, zip_path], {"people": len(summary), "depth": depth, "searches": spent,
+                                  "likely_theirs": sum(1 for r in summary if r.get("likely_theirs")),
                                   **({"warning": job.warning} if job.warning else {})}
 
 
