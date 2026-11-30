@@ -193,7 +193,7 @@ class UsageLogger:
             "step": step, "started_at": now_iso(), "duration_ms": _num(duration_ms, int), "status": outcome,
             "code": clip((args or {}).get("code"), 8000), "output_chars": len(text),
             "error": clip(text if outcome != "ok" else error_message, 4000),
-            "chart": False, "export": "to this chat's files" in text,
+            "chart": "is shown to the user under your answer" in text, "export": "to this chat's files" in text,
         })
 
     def _finish(self, session_id: str, turn_id: str, *, response: str = "", stopped: bool = False,

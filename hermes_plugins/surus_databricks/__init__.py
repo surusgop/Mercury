@@ -42,7 +42,11 @@ EXECUTE_PYTHON_SCHEMA = {
         "need to see: output is returned as text (long output is shortened, so print summaries, "
         "counts and .limit()-ed samples rather than whole tables). A bare expression on the last line "
         "is displayed, e.g. `df.limit(10).toPandas()`. To give the user a file, call "
-        "`export_csv(df, \"name.csv\")` with a pandas or Spark DataFrame."
+        "`export_csv(df, \"name.csv\")` with a pandas or Spark DataFrame. To show a chart or map, build a "
+        "Plotly figure (px and go are imported; px.bar / px.line / px.scatter, px.choropleth or "
+        "px.scatter_geo for maps) and assign it to `plotly_figure`; it is shown under your answer in the "
+        "Surus colors, so don't style it. Load a file the user uploaded with `load_csv(path)` and match a "
+        "people list to a state voter file with `match_to_voter_file(df, state=...)`."
     ),
     "parameters": {
         "type": "object",

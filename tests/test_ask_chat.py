@@ -52,6 +52,7 @@ class FakeHermes:
         self.script: list = []
         self.stopped: list = []
         self.deleted: list = []
+        self.system_messages: list = []
         self.stop_event = asyncio.Event()
 
     async def create_session(self, agent, session_id):
@@ -70,7 +71,8 @@ class FakeHermes:
         self.stopped.append(run_id)
         self.stop_event.set()
 
-    async def stream_turn(self, agent, session_id, text):
+    async def stream_turn(self, agent, session_id, text, system_message=""):
+        self.system_messages.append(system_message)
         for name, data in self.script:
             if name == "raise":
                 raise data
@@ -148,6 +150,79 @@ class ChatStoreTests(TempDir):
         self.assertEqual(store.feedback(chat_id), {1: "up"})
         store.set_feedback(chat_id, 1, "cleared")
         self.assertEqual(store.feedback(chat_id), {})
+
+
+class UploadStoreTests(TempDir):
+    def test_a_chat_keeps_its_five_most_recent_uploads(self):
+        store = mc.ChatStore(self.dir / "chats.sqlite3")
+        chat_id = mc.new_chat_id()
+        store.create(chat_id, STAFF, "staff", "")
+        for i in range(6):
+            dropped = store.add_upload(chat_id, name=f"f{i}.csv", rows=i, columns=["a"], size=1,
+                                       volume_path=f"/V/f{i}.csv", local_path=f"/l/f{i}.csv")
+        self.assertEqual([d["name"] for d in dropped], ["f0.csv"])
+        self.assertEqual([u["name"] for u in store.uploads(chat_id)], [f"f{i}.csv" for i in range(1, 6)])
+        store.add_upload(chat_id, name="f1.csv", rows=9, columns=["a", "b"], size=2, volume_path="/V/f1.csv",
+                         local_path="/l/f1.csv")  # the same name again replaces it and is the newest
+        newest = store.uploads(chat_id)[-1]
+        self.assertEqual((newest["name"], newest["rows"], newest["columns"]), ("f1.csv", 9, ["a", "b"]))
+        self.assertEqual(store.remove_upload(chat_id, "f2.csv")["name"], "f2.csv")
+        self.assertIsNone(store.remove_upload(chat_id, "f2.csv"))
+        store.delete(chat_id)
+        self.assertEqual(store.uploads(chat_id), [])
+
+    def test_csv_files_are_read_and_others_refused(self):
+        good = self.dir / "good.csv"
+        good.write_bytes(b'First Name,Last Name,Notes\nAnn,Lee,"two\nlines"\n,,\nBo,Ray,x\n')
+        self.assertEqual(mc.sniff_csv(good), (["First Name", "Last Name", "Notes"], 2))
+        windows = self.dir / "windows.csv"
+        windows.write_bytes("Name,City\nJos\xe9,Elgin\n".encode("cp1252"))
+        self.assertEqual(mc.sniff_csv(windows), (["Name", "City"], 1))
+        for content in (b"", b"\n\n", b"PK\x03\x04\x00\x00binary\x00stuff"):
+            bad = self.dir / "bad.csv"
+            bad.write_bytes(content)
+            with self.assertRaises(ValueError):
+                mc.sniff_csv(bad)
+
+    def test_the_agent_is_told_where_each_upload_is(self):
+        self.assertEqual(mc.uploads_instructions([]), "")
+        text = mc.uploads_instructions([{"name": "people.csv", "rows": 1234, "columns": ["First", "Last"],
+                                         "volume_path": "/Volumes/v/chats/s/uploads/people.csv"}])
+        self.assertIn("**people.csv**: 1,234 rows × 2 columns", text)
+        self.assertIn("`/Volumes/v/chats/s/uploads/people.csv`", text)
+        self.assertIn("Columns: First, Last", text)
+        self.assertIn("load_csv(path)", text)
+
+
+class ChartNoteTests(unittest.TestCase):
+    def test_the_plugin_names_each_chart_in_the_tool_result(self):
+        from hermes_plugins.surus_databricks import executor
+        name = uuid.uuid4().hex + ".json"
+        out = executor.format_result(executor.Outcome("ok", text="done", charts=[f"/Volumes/v/charts/{name}"]), 8000)
+        self.assertIn(executor.CHART_NOTE.format(name=name), out)
+        self.assertEqual(mc.CHART_RE.findall(out), [name])  # the chat page finds it again
+        transcript = [{"role": "user", "content": "Chart it"},
+                      {"role": "assistant", "content": "", "tool_calls": [
+                          {"id": "c1", "function": {"name": "execute_python", "arguments": "{\"code\": \"fig\"}"}}]},
+                      {"role": "tool", "tool_call_id": "c1", "content": out},
+                      {"role": "assistant", "content": "Here it is."}]
+        self.assertEqual(mc.history_view(transcript)[0]["charts"], [name])
+
+
+class PreludeVersionTests(unittest.TestCase):
+    def test_a_session_made_with_an_older_helper_library_is_replaced(self):
+        # Existing chats' cluster sessions predate load_csv; they must be rebuilt, not reused.
+        from hermes_plugins.surus_databricks import executor
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "contexts.json"
+            store = executor.ContextStore(path)
+            store.put("chat", "ctx-1")
+            self.assertEqual(store.get("chat"), "ctx-1")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["chat"].pop("prelude")  # as written before this version
+            path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertIsNone(store.get("chat"))
+        self.assertIn("def load_csv(", executor.PRELUDE_SOURCE)
 
 
 class TranscriptTests(unittest.TestCase):
@@ -497,6 +572,129 @@ class AskRouteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r.status_code, 404, name)
                 r = await c.get(f"/ask/api/chats/{chat_id}/files/..%2F..%2Fsecret.csv", headers=user)
                 self.assertNotEqual(r.status_code, 200)
+
+    async def test_a_csv_uploaded_before_the_first_question_reaches_the_agent(self):
+        server = self.load()
+        user, other = self.as_user(STAFF), self.as_user(OTHER)
+        puts = []
+
+        async def fake_put(session_id, name, path):
+            puts.append((session_id, name, Path(path).read_bytes()))
+            return f"/Volumes/universal/chatbot/files/chats/{session_id}/uploads/{name}"
+
+        server.ASK.d.put_upload = fake_put
+        rows = b'First Name,Last Name,Zip\nAnn,Lee,60601\n"Bo",Ray,60602\n'
+        up = {**user, "x-mercury-upload": "1", "content-type": "text/csv"}
+        async with self.client() as c:
+            r = await c.post("/ask/api/chats", json={"agent": "staff"}, headers=user)  # no question yet
+            self.assertEqual(r.status_code, 201)
+            chat_id = r.json()["chat"]["id"]
+            folder = server.MERCURY_DIR / "uploads" / chat_id
+            path = f"/ask/api/chats/{chat_id}/uploads"
+            r = await c.put(f"{path}/people.csv", content=rows, headers={**user, "content-type": "text/csv"})
+            self.assertEqual(r.status_code, 403)  # only from the chat page (custom header)
+            self.assertEqual((await c.put(f"{path}/notes.txt", content=b"a", headers=up)).status_code, 400)
+            self.assertEqual((await c.put(f"{path}/bad.csv", content=b"\x00\x01", headers=up)).status_code, 400)
+            self.assertEqual((await c.put(f"{path}/people.csv", content=rows,
+                                          headers={**other, "x-mercury-upload": "1"})).status_code, 404)
+            r = await c.put(f"{path}/people.csv", content=rows, headers=up)
+            self.assertEqual(r.status_code, 201, r.text)
+            self.assertEqual({k: r.json()["upload"][k] for k in ("name", "rows", "columns")},
+                             {"name": "people.csv", "rows": 2, "columns": 3})
+            self.assertEqual(puts, [(chat_id, "people.csv", rows)])
+            self.assertEqual((folder / "people.csv").read_bytes(), rows)
+            self.assertFalse((folder / "people.csv.part").exists())
+            chat = (await c.get(f"/ask/api/chats/{chat_id}", headers=user)).json()
+            self.assertEqual([u["name"] for u in chat["uploads"]], ["people.csv"])
+
+            self.hermes.script = answer_script()
+            r = await c.post(f"/ask/api/chats/{chat_id}/messages", headers=user,
+                             json={"message": "Match this list to the Illinois voter file"})
+            self.assertEqual(r.status_code, 202)
+            await self.follow(c, user, chat_id)
+            told = self.hermes.system_messages[-1]
+            self.assertIn(f"`/Volumes/universal/chatbot/files/chats/{chat_id}/uploads/people.csv`", told)
+            self.assertIn("2 rows × 3 columns", told)
+            self.assertIn("Columns: First Name, Last Name, Zip", told)
+            listed = (await c.get("/ask/api/chats", headers=user)).json()["chats"]
+            self.assertEqual(listed[0]["title"], "Match this list to the Illinois voter file")  # named by its question
+
+            server.ASK.d.upload_max_bytes = 10
+            r = await c.put(f"{path}/big.csv", content=rows, headers=up)
+            self.assertEqual(r.status_code, 413)
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["people.csv"])
+            server.ASK.d.upload_max_bytes = 10 ** 6
+
+            async def failing_put(*_):
+                raise RuntimeError("HTTP 403 PERMISSION_DENIED")
+
+            server.ASK.d.put_upload = failing_put
+            r = await c.put(f"{path}/more.csv", content=rows, headers=up)
+            self.assertEqual(r.status_code, 502)
+            self.assertIn("PERMISSION_DENIED", r.json()["error"])
+            self.assertFalse((folder / "more.csv").exists())
+
+            r = await c.delete(f"{path}/people.csv", headers=user)
+            self.assertEqual(r.json(), {"removed": True})
+            self.assertFalse((folder / "people.csv").exists())
+            self.assertEqual((await c.get(f"/ask/api/chats/{chat_id}", headers=user)).json()["uploads"], [])
+            self.hermes.script = answer_script()
+            await c.post(f"/ask/api/chats/{chat_id}/messages", headers=user, json={"message": "Again"})
+            await self.follow(c, user, chat_id)
+            self.assertEqual(self.hermes.system_messages[-1], "")  # nothing uploaded: nothing added
+
+            server.ASK.d.put_upload = fake_put
+            await c.put(f"{path}/people.csv", content=rows, headers=up)
+            await c.delete(f"/ask/api/chats/{chat_id}", headers=user)
+            self.assertFalse(folder.exists())  # deleting the chat removes Mercury's copies
+
+    async def test_charts_from_saved_answers_are_served(self):
+        server = self.load()
+        user = self.as_user(STAFF)
+        name = "ab" * 16 + ".json"
+        figure = b'{"data": [{"type": "bar", "x": ["Cook"], "y": [2]}], "layout": {"title": "Voters"}}'
+
+        class FakeClient:
+            def list_directory(self, path):
+                return [{"path": f"{path}/{name}", "name": name}] if path.endswith("/charts") else []
+
+            def file_url(self, path):
+                return f"https://dbc.example/api/2.0/fs/files{path}", {"Authorization": "Bearer t"}
+
+            def close(self):
+                pass
+
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield figure
+
+        async def fake_send(request, **kwargs):
+            self.assertTrue(request.url.path.endswith(f"/charts/{name}"))
+            return httpx.Response(200, stream=Body(), request=request)
+
+        server._ask_databricks = lambda: (FakeClient(), "/Volumes/universal/chatbot/files")
+        async with self.client() as c:
+            self.hermes.script = answer_script()
+            chat_id = (await self.ask(c, user, "Chart voters by county"))["chat"]["id"]
+            await self.follow(c, user, chat_id)
+            from hermes_plugins.surus_databricks.executor import CHART_NOTE
+            self.hermes.sessions[chat_id]["messages"] = [
+                {"role": "user", "content": "Chart voters by county"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "function": {"name": "execute_python", "arguments": "{\"code\": \"px.bar()\"}"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "ok\n" + CHART_NOTE.format(name=name)},
+                {"role": "assistant", "content": "Cook County has the most voters."}]
+            chat = (await c.get(f"/ask/api/chats/{chat_id}", headers=user)).json()
+            self.assertEqual(chat["exchanges"][0]["charts"], [name])
+            with patch.object(server.get_http_client(), "send", fake_send):
+                r = await c.get(f"/ask/api/chats/{chat_id}/charts/{name}", headers=user)
+                self.assertEqual((r.status_code, r.content), (200, figure))
+                self.assertEqual((await c.get(f"/ask/api/chats/{chat_id}/charts/{'cd' * 16}.json",
+                                              headers=user)).status_code, 404)
+                self.assertEqual((await c.get(f"/ask/api/chats/{chat_id}/charts/evil.json",
+                                              headers=user)).status_code, 404)
+            other = self.as_user(OTHER)
+            self.assertEqual((await c.get(f"/ask/api/chats/{chat_id}/charts/{name}", headers=other)).status_code, 404)
 
     async def test_the_page_shows_who_is_signed_in(self):
         server = self.load()

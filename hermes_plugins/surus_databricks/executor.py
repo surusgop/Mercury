@@ -14,6 +14,7 @@ sentinel lines for exports and charts, over the Command Execution API.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import re
@@ -26,8 +27,12 @@ from typing import Callable, Optional
 from .dbx import DatabricksClient, DatabricksError
 
 PRELUDE_SOURCE = (Path(__file__).parent / "prelude" / "surus_tools.py").read_text(encoding="utf-8")
+PRELUDE_VERSION = hashlib.sha256(PRELUDE_SOURCE.encode("utf-8")).hexdigest()[:12]
 CHART_SENTINEL = "__SURUS_CHART__:"
 EXPORT_SENTINEL = "__SURUS_EXPORT__:"
+# Mercury's chat page finds charts by this line in the saved tool result (and the
+# usage log flags the run as a chart); keep the wording in sync with mercury_chat.CHART_RE.
+CHART_NOTE = "Chart {name} is shown to the user under your answer."
 _NOISE_LINES = {"sc will be removed in future DBR versions"}
 _CONTEXT_STATE_TTL_S = 14 * 24 * 3600
 
@@ -160,9 +165,11 @@ class ContextStore:
             return {}
 
     def get(self, chat_id: str) -> Optional[str]:
+        """The chat's context, unless it was prepared with an older helper library
+        (then a fresh one is made, so new helpers such as load_csv exist)."""
         with self._lock:
             entry = self._read().get(chat_id) or {}
-            return entry.get("context_id")
+            return entry.get("context_id") if entry.get("prelude") == PRELUDE_VERSION else None
 
     def put(self, chat_id: str, context_id: Optional[str]) -> None:
         with self._lock:
@@ -170,7 +177,7 @@ class ContextStore:
             now = time.time()
             data = {k: v for k, v in data.items() if now - float(v.get("used_at", 0)) < _CONTEXT_STATE_TTL_S}
             if context_id:
-                data[chat_id] = {"context_id": context_id, "used_at": now}
+                data[chat_id] = {"context_id": context_id, "used_at": now, "prelude": PRELUDE_VERSION}
             else:
                 data.pop(chat_id, None)
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -347,6 +354,8 @@ def format_result(outcome: Outcome, max_chars: int) -> str:
         return "ERROR:\n" + (outcome.error or "unknown error")
     text = outcome.text or "(code ran with no output)"
     notes = []
+    for path in outcome.charts:
+        notes.append(CHART_NOTE.format(name=path.rsplit("/", 1)[-1]))
     for path in outcome.exports:
         notes.append(f"Saved {path.rsplit('/', 1)[-1]} to this chat's files; the user can download it "
                      "from the chat page.")

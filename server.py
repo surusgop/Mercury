@@ -2372,8 +2372,9 @@ def _ask_databricks():
     return DatabricksClient.from_env(env), volume.rstrip("/")
 
 
-def _ask_export_entries(session_ids: list[str]) -> list[dict]:
-    """Files the agent exported for a chat: {volume}/chats/<session>/exports/."""
+def _ask_chat_entries(session_ids: list[str], subdir: str) -> list[dict]:
+    """Files in a chat's Volume folder, {volume}/chats/<session>/<subdir>/ (exports
+    the agent saved, or its charts), newest first."""
     from hermes_plugins.surus_databricks.executor import safe_chat_id
     client, volume = _ask_databricks()
     if client is None:
@@ -2381,7 +2382,7 @@ def _ask_export_entries(session_ids: list[str]) -> list[dict]:
     try:
         found: dict[str, dict] = {}
         for session_id in session_ids:
-            for entry in client.list_directory(f"{volume}/chats/{safe_chat_id(session_id)}/exports"):
+            for entry in client.list_directory(f"{volume}/chats/{safe_chat_id(session_id)}/{subdir}"):
                 path = str(entry.get("path") or "")
                 name = str(entry.get("name") or path.rsplit("/", 1)[-1])
                 if entry.get("is_directory") or not path or not name:
@@ -2394,13 +2395,16 @@ def _ask_export_entries(session_ids: list[str]) -> list[dict]:
 
 
 async def ask_list_files(session_ids: list[str]) -> list[dict]:
-    return await asyncio.to_thread(_ask_export_entries, session_ids)
+    return await asyncio.to_thread(_ask_chat_entries, session_ids, "exports")
 
 
-async def ask_open_file(session_ids: list[str], name: str):
-    """A streaming download of one of the chat's exports, or None. Only names
-    in the chat's own listing are served, so a name can never reach another path."""
-    entry = next((f for f in await ask_list_files(session_ids) if f["name"] == name), None)
+async def ask_open_file(session_ids: list[str], name: str, kind: str = "exports"):
+    """A streaming download of one of the chat's exports or charts, or None. Only
+    names in the chat's own listing are served, so a name can never reach another path."""
+    if kind not in ("exports", "charts"):
+        return None
+    entries = await asyncio.to_thread(_ask_chat_entries, session_ids, kind)
+    entry = next((f for f in entries if f["name"] == name), None)
     if entry is None:
         return None
 
@@ -2422,6 +2426,33 @@ async def ask_open_file(session_ids: list[str], name: str):
     return resp, entry["name"]
 
 
+async def ask_put_upload(session_id: str, name: str, local_path: Path) -> str:
+    """Copy an uploaded CSV into the chat's Volume folder, where code on the cluster
+    reads it: {volume}/chats/<session>/uploads/<name>. Returns that path."""
+    from hermes_plugins.surus_databricks.executor import safe_chat_id
+
+    def put():
+        client, volume = _ask_databricks()
+        if client is None:
+            raise RuntimeError("Databricks is not configured")
+        path = f"{volume}/chats/{safe_chat_id(session_id)}/uploads/{name}"
+        try:
+            client.upload_file(path, local_path)
+        finally:
+            client.close()
+        return path
+
+    return await asyncio.to_thread(put)
+
+
+def _ask_upload_max_bytes() -> int:
+    try:
+        mb = float(os.environ.get("UPLOAD_MAX_MB", "") or 250)
+    except ValueError:
+        mb = 250.0
+    return int(mb * 1024 * 1024)
+
+
 def ask_feedback_sink(agent: str, row: dict) -> None:
     """Thumbs up/down → the agent's usage-log inbox; the Surus Databricks plugin
     writes it to <prefix>_feedback with the other usage rows."""
@@ -2438,7 +2469,8 @@ ask_hermes = HermesAgentAPI(f"http://{HERMES_API_SERVER_HOST}:{HERMES_API_SERVER
 ask_runs = RunManager(ask_store, ask_hermes, model_for=lambda _agent: surus_agent_model())
 ASK = AskAPI(AskDeps(identity=ask_identity, agents=ask_agents_for, store=ask_store, runs=ask_runs,
                      api=ask_hermes, list_files=ask_list_files, open_file=ask_open_file,
-                     feedback_sink=ask_feedback_sink))
+                     feedback_sink=ask_feedback_sink, put_upload=ask_put_upload,
+                     upload_dir=MERCURY_DIR / "uploads", upload_max_bytes=_ask_upload_max_bytes()))
 
 
 def _script_json(value) -> str:
