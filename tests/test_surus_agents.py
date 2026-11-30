@@ -120,6 +120,45 @@ class SurusAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.env(server, "staff")["API_SERVER_KEY"],
                             self.env(server, "optimizer")["API_SERVER_KEY"])
 
+    async def test_the_api_server_key_is_saved_where_a_multiplexing_gateway_reads_it(self):
+        # Under multiplexing Hermes reads the default profile's API_SERVER_KEY from
+        # HERMES_HOME/.env only; a key only in the process env leaves no API server.
+        server = self.load()
+        await server.provision_surus_agents()
+        self.assertNotIn("API_SERVER_KEY", server.read_env(self.home / ".env"))  # agents off: untouched
+        server = self.load(DATABRICKS_ENV)
+        await server.provision_surus_agents()
+        root = server.read_env(self.home / ".env")
+        self.assertEqual(root["API_SERVER_KEY"], server.hermes_api_server_key())
+        self.assertEqual(root["OPENROUTER_API_KEY"], SETUP_KEY)
+        self.assertEqual(self._hermes_env(server)["API_SERVER_KEY"], root["API_SERVER_KEY"])
+        before = (self.home / ".env").stat().st_mtime_ns
+        await server.provision_surus_agents()
+        self.assertEqual((self.home / ".env").stat().st_mtime_ns, before)  # already there: not rewritten
+        masked = server.mask(root)["API_SERVER_KEY"]
+        self.assertTrue(masked.endswith("***"))  # Setup never shows it
+        self.assertEqual(server.unmask({"API_SERVER_KEY": masked}, root)["API_SERVER_KEY"], root["API_SERVER_KEY"])
+
+    async def test_the_deploy_log_says_whether_the_api_server_is_up(self):
+        import httpx
+        server = self.load(DATABRICKS_ENV)
+        calls = []
+
+        class Up:
+            async def get(self, url, timeout=None):
+                calls.append(url)
+                return httpx.Response(200)
+
+        class Down:
+            async def get(self, url, timeout=None):
+                raise httpx.ConnectError("refused")
+
+        server.get_http_client = lambda: Up()
+        self.assertTrue(await server._report_api_server(timeout_s=0))
+        self.assertEqual(calls, ["http://127.0.0.1:8642/health"])
+        server.get_http_client = lambda: Down()
+        self.assertFalse(await server._report_api_server(timeout_s=0))
+
     async def test_a_second_start_changes_nothing_and_keeps_keys(self):
         server = self.load(DATABRICKS_ENV)
         await server.provision_surus_agents()
