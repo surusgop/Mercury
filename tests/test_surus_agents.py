@@ -94,7 +94,7 @@ class SurusAgentTests(unittest.IsolatedAsyncioTestCase):
         await server.provision_surus_agents()
         self.assertEqual([c[0] for c in self.created], ["staff", "optimizer"])
         self.assertEqual(self.created[0][1], ("--no-alias", "--no-skills"))
-        for name, toolsets in (("staff", ["surus_databricks"]),
+        for name, toolsets in (("staff", ["surus_databricks", "surus_profiler"]),
                                ("optimizer", ["surus_databricks", "surus_optimizer"])):
             home = self.home / "profiles" / name
             soul = (home / "SOUL.md").read_text(encoding="utf-8")

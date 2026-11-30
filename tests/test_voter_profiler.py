@@ -1,0 +1,378 @@
+"""The voter profiler inside Mercury (hermes_plugins/surus_databricks/voter_profiler):
+any IL/WI/MI county instead of Milwaukee, the voter-file match on the chatbot's
+cluster with state file and external ids, background jobs that resume, and the
+agent's tools. Every web API and the cluster are faked; nothing leaves the box."""
+
+from __future__ import annotations
+
+import csv
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+VP = ROOT / "hermes_plugins" / "surus_databricks" / "voter_profiler"
+for path in (str(ROOT), str(VP), str(Path(__file__).parent)):
+    if path not in sys.path:
+        sys.path.insert(0, path)
+
+import cluster  # noqa: E402  (the profiler's modules import each other by plain name)
+import job as jobmod  # noqa: E402
+import jurisdiction  # noqa: E402
+import match  # noqa: E402
+import merge_final  # noqa: E402
+import screening  # noqa: E402
+import serpapi  # noqa: E402
+import tavily  # noqa: E402
+import mercury_chat as mc  # noqa: E402
+import hermes_plugins.surus_databricks as plugin  # noqa: E402
+
+ROSTER = ("Last Name,First Name,Position,Years Filed\n"
+          "Lee,Ann,\"Supervisor, 5th District\",\"2024, 2025\"\n"
+          "Ray,Bo M.,Planning Commission Member,2025\n"
+          "Lee,Ann,\"Supervisor, 5th District\",2024\n")
+
+
+def voter(first, last, sfid, ext, county="COOK", district="COOK CNTY DIST 05", middle="", born="1970-01-01",
+          address="1 MAIN ST", zip_code="60601"):
+    return {"state_file_id": sfid, "external_id": ext, "first_name": first, "last_name": last,
+            "middle_name": middle, "birthdate": born, "registered_at": "2010-01-01", "sex": "F", "city": "CHICAGO",
+            "zip": zip_code, "county": county, "precinct": "P1", "county_district": district,
+            "state_upper_district": 3, "state_lower_district": 5, "ward": None, "address1": address, "state": "IL"}
+
+
+class JurisdictionTests(unittest.TestCase):
+    def tearDown(self):
+        jurisdiction.configure("WI", "Milwaukee")
+
+    def test_the_place_replaces_milwaukee_everywhere(self):
+        jurisdiction.configure("il", "Cook County")
+        self.assertEqual((jurisdiction.state(), jurisdiction.county(), jurisdiction.place()),
+                         ("IL", "Cook", '"Cook County"'))
+        queries = dict(screening.queries_for("Ann", "Lee", "Supervisor, 5th District"))
+        self.assertEqual(queries["county"], '"Ann Lee" "Cook County"')
+        self.assertIn("cookcounty", jurisdiction.gov_hints())
+        self.assertIn("chicagotribune.com", jurisdiction.news_hints())
+        self.assertNotIn("jsonline.com", jurisdiction.news_hints())
+        self.assertEqual(screening._classify("https://www.cookcountyil.gov/x", "", ""), "gov")
+        self.assertNotIn("cook", screening.position_keywords("Cook County Board Treasurer"))
+        jurisdiction.configure("MI")  # statewide
+        self.assertEqual(jurisdiction.place(), '"Michigan"')
+        self.assertEqual(dict(screening.queries_for("A", "B", ""))["county"], '"A B" "Michigan"')
+        jurisdiction.configure("WI", "Milwaukee")
+        self.assertIn("urbanmilwaukee.com", jurisdiction.news_hints())  # the original local list
+        with self.assertRaises(ValueError):
+            jurisdiction.configure("OH")
+
+
+class VoterMatchTests(unittest.TestCase):
+    def setUp(self):
+        jurisdiction.configure("IL", "Cook")
+        self.addCleanup(jurisdiction.configure, "WI", "Milwaukee")
+
+    def test_only_candidates_come_back_from_the_cluster(self):
+        sql = match.candidate_sql([{"first": "Ann", "last": "O'Lee"}, {"first": "Bo M.", "last": "Ray"},
+                                   {"first": "", "last": "Nofirst"}])
+        self.assertIn("`registered_address.state` = 'IL'", sql)
+        self.assertIn("('OLEE', 'ANN')", sql)       # letters only: safe in SQL
+        self.assertIn("('RAY', 'BO')", sql)         # the middle initial is a tiebreak, not a key
+        self.assertNotIn("NOFIRST", sql)
+        self.assertIn("v.state_file_id, v.external_id", sql)
+        self.assertIsNone(match.candidate_sql([{"first": "", "last": ""}]))
+
+    def test_ids_ride_along_and_ambiguity_is_never_resolved_by_convenience(self):
+        rows = [voter("ANN", "LEE", "SF1", "LALIL1", district="COOK CNTY DIST 05"),
+                voter("ANN", "LEE", "SF2", "LALIL2", district="COOK CNTY DIST 09"),
+                voter("BO", "RAY", "SF3", "LALIL3", middle="MARK"),
+                voter("BO", "RAY", "SF4", "LALIL4", middle="JAMES"),
+                voter("CY", "DEE", "SF5", "LALIL5", county="DUPAGE"), voter("CY", "DEE", "SF6", "LALIL6")]
+        people = [{"first": "Ann", "last": "Lee", "position": "Supervisor, 5th District"},
+                  {"first": "Bo M.", "last": "Ray", "position": "Member"},
+                  {"first": "Cy", "last": "Dee", "position": "Clerk"},
+                  {"first": "Di", "last": "Zed", "position": "Clerk"}]
+        out = match.enrich(people, rows=rows)
+        self.assertEqual((out["Ann Lee"]["confidence"], out["Ann Lee"]["record"]["state_file_id"]),
+                         ("disambiguated", "SF1"))  # district 5 from the office title
+        self.assertEqual(out["Bo M. Ray"]["record"]["external_id"], "LALIL3")  # middle initial
+        self.assertEqual(out["Cy Dee"]["record"]["state_file_id"], "SF6")  # Cook County residence
+        self.assertEqual(out["Di Zed"]["confidence"], "no_match")
+        self.assertIn("Illinois", out["Di Zed"]["reason"])
+        merged = merge_final.merge(people, {}, out)
+        self.assertEqual((merged[0]["voter_state_file_id"], merged[0]["voter_external_id"]), ("SF1", "LALIL1"))
+        self.assertIn("no record found in Illinois", merged[3]["sources_reasoning"])
+        self.assertIn("Illinois has no party registration", merged[0]["sources_reasoning"])
+        self.assertIn("No score emitted", merged[0]["sources_reasoning"])  # blank is not a midpoint
+
+
+class RosterTests(unittest.TestCase):
+    def test_rosters_with_different_headers(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "r.csv"
+            p.write_text(ROSTER, encoding="utf-8")
+            people = jobmod.load_roster(p)
+            self.assertEqual([(x["first"], x["last"]) for x in people], [("Ann", "Lee"), ("Bo M.", "Ray")])
+            self.assertEqual(people[0]["position"], "Supervisor, 5th District")
+            p.write_text("Name,Title,City\n\"Lee, Ann\",Clerk,Evanston\nBo Ray Jr.,Mayor,\n", encoding="utf-8")
+            people = jobmod.load_roster(p)
+            self.assertEqual([(x["first"], x["last"], x["city"]) for x in people],
+                             [("Ann", "Lee", "Evanston"), ("Bo", "Ray", "")])
+
+
+def fake_google(q, pages=1, **_):
+    name = q.split('"')[1]
+    if name == "Ann Lee":
+        return {"results": [{"url": "https://www.cookcountyil.gov/board", "title": "Ann Lee, Supervisor",
+                             "snippet": "Supervisor Ann Lee of the 5th District"}]}
+    return {"results": [{"url": "https://www.whitepages.com/x", "title": "Bo Ray", "snippet": "Bo Ray, 50"}]}
+
+
+class JobTests(unittest.TestCase):
+    """Whole jobs, in-process, with the web and the cluster faked."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="voter-profiler-")
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.addCleanup(jurisdiction.configure, "WI", "Milwaukee")
+        self.calls = []
+        for target, value in ((serpapi, "google"), (serpapi, "account"), (serpapi, "stats")):
+            patcher = patch.object(target, value, {
+                "google": lambda q, pages=1, **kw: (self.calls.append(q), fake_google(q))[1],
+                "account": lambda: {"plan_name": "test", "total_searches_left": 99},
+                "stats": lambda: {"cache_hits": 0}}[value])
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(tavily, "available", lambda: False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        env = patch.dict(os.environ, {"VOTER_PROFILER_NO_UPLOAD": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.queries = []
+
+    def fake_cluster(self, rows_for):
+        def query(sql):
+            self.queries.append(sql)
+            return rows_for(sql)
+        cluster._query_override = query
+        self.addCleanup(setattr, cluster, "_query_override", None)
+
+    def make_job(self, kind, content, **spec):
+        job_dir = self.dir / f"job-{kind}"
+        job_dir.mkdir(exist_ok=True)
+        upload = self.dir / "people.csv"
+        upload.write_text(content, encoding="utf-8")
+        (job_dir / "job.json").write_text(json.dumps({
+            "id": f"job-{kind}", "kind": kind, "chat_id": "c", "chat_folder": "s", "input": str(upload),
+            "input_name": "people.csv", "state": "IL", "county": "Cook", "options": {"delay": 0}, **spec}),
+            encoding="utf-8")
+        return job_dir
+
+    def test_a_screening_job_delivers_one_row_per_name_and_resumes(self):
+        self.fake_cluster(lambda sql: [voter("ANN", "LEE", "SF1", "LALIL1"), voter("BO", "RAY", "SF3", "LALIL3")])
+        job_dir = self.make_job("screen", ROSTER, title="Cook County board")
+        self.assertEqual(jobmod.main(job_dir), 0)
+        status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual((status["state"], status["done"], status["total"]), ("done", 2, 2))
+        self.assertEqual(status["outputs"], ["people_screened.csv", "people_screening_report.md",
+                                             "people_evidence.json"])
+        rows = list(csv.DictReader(open(job_dir / "out" / "people_screened.csv", encoding="utf-8")))
+        self.assertEqual([(r["first"], r["web_verdict"], r["voter_state_file_id"], r["voter_external_id"])
+                          for r in rows], [("Ann", "confirmed_official", "SF1", "LALIL1"),
+                                           ("Bo M.", "no_signal", "SF3", "LALIL3")])
+        self.assertIn('"Ann Lee" "Cook County"', self.calls)
+        report = (job_dir / "out" / "people_screening_report.md").read_text(encoding="utf-8")
+        self.assertIn("# Cook County board — Cook County, IL", report)
+        self.assertIn("2 of 2 people screened", report)
+        self.assertEqual(len(self.queries), 1)  # one cluster query for the whole roster
+        before = len(self.calls)
+        self.assertEqual(jobmod.main(job_dir), 0)  # a rerun resumes: nobody is searched again
+        self.assertEqual(len(self.calls), before)
+        spec = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+        spec["options"]["only_verdicts"] = ["no_signal"]  # re-attack just the unresolved
+        (job_dir / "job.json").write_text(json.dumps(spec), encoding="utf-8")
+        jobmod.main(job_dir)
+        self.assertTrue(all("Bo" in q for q in self.calls[before:]) and len(self.calls) > before)
+
+    def test_a_failed_voter_match_still_delivers_the_web_results(self):
+        def broken(sql):
+            raise RuntimeError("PERMISSION_DENIED on vcs_gold")
+        self.fake_cluster(broken)
+        job_dir = self.make_job("screen", ROSTER)
+        self.assertEqual(jobmod.main(job_dir), 0)
+        status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
+        self.assertIn("PERMISSION_DENIED", status["result"]["warning"])
+        report = (job_dir / "out" / "people_screening_report.md").read_text(encoding="utf-8")
+        self.assertIn("voter-file match failed", report)
+
+    def test_a_bad_roster_fails_with_a_reason(self):
+        job_dir = self.make_job("screen", "Zip,Count\n60601,3\n")
+        self.assertEqual(jobmod.main(job_dir), 1)
+        status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(status["state"], "failed")
+        self.assertIn("no names found", status["error"])
+
+    def test_dossiers_from_voter_ids_stay_private_and_link_households(self):
+        target = voter("ANN", "LEE", "SF1", "LALIL1", address="1 MAIN ST")
+        partner = voter("JO", "KIM", "SF9", "LALIL9", address="1 MAIN ST", born="1972-03-03")
+
+        def rows_for(sql):
+            return [target] if "IN (" in sql else [target, partner]
+        self.fake_cluster(rows_for)
+        job_dir = self.make_job("dossier", "first,last,voter_state_file_id\nAnn,Lee,SF1\n")
+        self.assertEqual(jobmod.main(job_dir), 0)
+        self.assertIn("state_file_id IN ('SF1')", self.queries[0])
+        self.assertIn("`registered_address.address1` = '1 MAIN ST'", self.queries[1])
+        self.assertEqual(self.calls, [])  # private mode: no web searches
+        out = job_dir / "out"
+        rows = list(csv.DictReader(open(out / "people_dossier_summary.csv", encoding="utf-8")))
+        self.assertEqual((rows[0]["state_file_id"], rows[0]["external_id"], rows[0]["mode"], rows[0]["co_residents"]),
+                         ("SF1", "LALIL1", "private", "1"))
+        self.assertIn("omits platform-account unmasking", rows[0]["caveats"])
+        names = zipfile.ZipFile(out / "people_dossiers.zip").namelist()
+        self.assertEqual(sorted(names), ["LALIL1.json", "LALIL1.md"])
+
+    def test_dossiers_from_an_l2_export_get_their_state_file_ids(self):
+        self.fake_cluster(lambda sql: [{"external_id": "LALIL7", "state_file_id": "SF7"}])
+        l2 = ("L2 Voter ID,First Name,Last Name,Residence Address Line,Residence City,State,Zip\n"
+              "LALIL7,Ann,Lee,1 Main St,Chicago,IL,60601\n")
+        job_dir = self.make_job("dossier", l2)
+        self.assertEqual(jobmod.main(job_dir), 0)
+        self.assertIn("external_id IN ('LALIL7')", self.queries[0])
+        rows = list(csv.DictReader(open(job_dir / "out" / "people_dossier_summary.csv", encoding="utf-8")))
+        self.assertEqual((rows[0]["state_file_id"], rows[0]["external_id"]), ("SF7", "LALIL7"))
+
+
+class ClusterBridgeTests(unittest.TestCase):
+    """cluster.query and delivery against the fake Databricks workspace: the SQL runs on the
+    chatbot's cluster, the rows come back through a Volume file, results go to the chat's files."""
+
+    def test_rows_come_back_through_the_volume_and_results_reach_the_chat(self):
+        import re
+        from fake_databricks import FakeDatabricks
+        from hermes_plugins.surus_databricks import executor as ex_mod
+
+        rows = [voter("ANN", "LEE", "SF1", "LALIL1")]
+
+        def respond(command):
+            m = re.search(r"open\('([^']+)', 'w'\)", command)
+            if m and "spark.sql(" in command:  # what the cluster would do: run the SQL, write the file
+                fake.files[m.group(1)] = json.dumps(rows).encode()
+                return {"resultType": "text", "data": "VP_ROWS 1"}
+            return {"resultType": "text", "data": "environment ready"}
+
+        fake = FakeDatabricks(respond=respond)
+        with tempfile.TemporaryDirectory() as d:
+            cluster._executor = ex_mod.ClusterExecutor(fake.client(), "cluster-1", "/Volumes/universal/chatbot/files",
+                                                       Path(d) / "contexts.json", poll_s=0, sleep=lambda s: None)
+            self.addCleanup(setattr, cluster, "_executor", None)
+            got = cluster.query("SELECT 1")
+            self.assertEqual(got[0]["state_file_id"], "SF1")
+            sql_cmd = next(c for c in fake.executed if "spark.sql(" in c)
+            self.assertIn("'SELECT 1'", sql_cmd)
+            self.assertIn(".limit(500000)", sql_cmd)
+            out = Path(d) / "people_screened.csv"
+            out.write_bytes(b"a,b\n1,2\n")
+            job = types.SimpleNamespace(spec={"chat_folder": "mercury_abc"})
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("VOTER_PROFILER_NO_UPLOAD", None)
+                self.assertEqual(jobmod.deliver(job, [out]), ["people_screened.csv"])
+            self.assertEqual(fake.files["/Volumes/universal/chatbot/files/chats/mercury_abc/exports/people_screened.csv"],
+                             b"a,b\n1,2\n")
+
+
+class RunnerTests(unittest.TestCase):
+    """The agent's tools: find the chat's upload, start a background job, report on it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="vp-runner-")
+        self.addCleanup(self.tmp.cleanup)
+        self.mercury = Path(self.tmp.name) / ".mercury"
+        store = mc.ChatStore(self.mercury / "chats.sqlite3")
+        self.chat_id = mc.new_chat_id()
+        store.create(self.chat_id, "a@surusenterprises.com", "staff", "Q")
+        upload = self.mercury / "uploads" / self.chat_id / "filers.csv"
+        upload.parent.mkdir(parents=True)
+        upload.write_text(ROSTER, encoding="utf-8")
+        store.add_upload(self.chat_id, name="filers.csv", rows=3, columns=["Last Name"], size=10,
+                         volume_path="/Volumes/v/filers.csv", local_path=str(upload))
+        env = patch.dict(os.environ, {"MERCURY_DIR": str(self.mercury), "SERPAPI_KEY": "k"})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("TAVILY_API_KEY", "FEC_API_KEY"):
+            os.environ.pop(k, None)
+        self.runner = plugin._voter_profiler_runner()
+        self.spawned = []
+        self.runner._spawn = lambda d: (self.spawned.append(Path(d)), 4242)[1]
+        self.addCleanup(setattr, self.runner, "_spawn", None)
+
+    def run_tool(self, **args):
+        return plugin.voter_profiler_run({"kind": "screen", "file": "filers.csv", "state": "IL", "county": "Cook",
+                                          **args}, session_id=self.chat_id)
+
+    def test_starting_and_following_a_job(self):
+        out = self.run_tool()
+        self.assertIn("Started voter-profiler job screen-", out)
+        self.assertIn("2 names, Cook County, IL", out)
+        self.assertIn("TAVILY_API_KEY is not set", out)
+        (job_dir,) = self.spawned
+        spec = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+        self.assertEqual((spec["chat_id"], spec["chat_folder"], spec["state"], spec["county"]),
+                         (self.chat_id, self.chat_id, "IL", "Cook"))
+        self.assertIn("already running", self.run_tool())  # queued: not started twice
+        self.assertEqual(len(self.spawned), 1)
+        status = plugin.voter_profiler_status({}, session_id=self.chat_id)
+        self.assertIn("queued", status)
+        (job_dir / "status.json").write_text(json.dumps({"state": "done", "outputs": ["filers_screened.csv"],
+                                                         "total": 2, "done": 2, "heartbeat": 0}), encoding="utf-8")
+        self.assertIn("filers_screened.csv", plugin.voter_profiler_status({}, session_id=self.chat_id))
+        jobs = mc.profiler_jobs(self.mercury / "voter-profiler" / "jobs", self.chat_id)
+        self.assertEqual([(j["state"], j["file"]) for j in jobs], [("done", "filers.csv")])
+        self.assertEqual(mc.profiler_jobs(self.mercury / "voter-profiler" / "jobs", "other"), [])
+        out = self.run_tool()  # the same request again resumes the same job
+        self.assertEqual(self.spawned[-1], job_dir)
+
+    def test_a_dead_job_reads_as_interrupted(self):
+        self.run_tool()
+        (job_dir,) = self.spawned
+        (job_dir / "status.json").write_text(json.dumps({"state": "running", "heartbeat": 1}), encoding="utf-8")
+        self.assertIn("interrupted", plugin.voter_profiler_status({}, session_id=self.chat_id))
+        self.assertEqual(mc.profiler_jobs(self.mercury / "voter-profiler" / "jobs", self.chat_id)[0]["state"],
+                         "interrupted")
+
+    def test_refusals_explain_themselves(self):
+        self.assertIn("Uploaded files: filers.csv", self.run_tool(file="other.csv"))
+        self.assertIn("state must be IL, WI or MI", self.run_tool(state="OH"))
+        self.assertIn("no record in Mercury", plugin.voter_profiler_run(
+            {"kind": "screen", "file": "filers.csv", "state": "IL"}, session_id="unknown"))
+        os.environ.pop("SERPAPI_KEY")
+        self.assertIn("SERPAPI_KEY", self.run_tool())
+        self.assertEqual(self.spawned, [])
+
+    def test_the_rules_tool_returns_the_boundary(self):
+        self.assertIn("Boundary", plugin.people_research_rules({}))
+
+
+class TranscriptToolStepTests(unittest.TestCase):
+    def test_non_code_tools_show_their_arguments(self):
+        messages = [{"role": "user", "content": "Screen it"},
+                    {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "function": {
+                        "name": "voter_profiler_run",
+                        "arguments": json.dumps({"kind": "screen", "file": "filers.csv", "state": "IL"})}}]},
+                    {"role": "tool", "tool_call_id": "t1", "content": "Started voter-profiler job screen-abc"}]
+        step = mc.history_view(messages)[0]["steps"][0]
+        self.assertEqual((step["tool"], step["code"]), ("voter_profiler_run", ""))
+        self.assertIn('"file": "filers.csv"', step["args"])
+        live = mc.slim_event("tool.started", {"tool_name": "voter_profiler_status", "args": {"job_id": "x"}})
+        self.assertIn('"job_id": "x"', live["args"])
+
+
+if __name__ == "__main__":
+    unittest.main()

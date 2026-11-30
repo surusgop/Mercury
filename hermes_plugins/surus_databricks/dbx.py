@@ -165,6 +165,9 @@ class DatabricksClient:
         """URL and auth header for downloading a Volume file with another (streaming) client."""
         return f"{self.host}/api/2.0/fs/files{self._fs_path(path)}", {"Authorization": f"Bearer {self._bearer()}"}
 
+    def delete(self, path: str) -> None:
+        self.request("DELETE", "/api/2.0/fs/files" + self._fs_path(path))
+
     def close(self) -> None:
         self._http.close()
 

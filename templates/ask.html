@@ -185,6 +185,15 @@ pre.code{background:var(--code-bg);border:1px solid var(--line);border-radius:6p
 [data-theme="dark"] .file{color:var(--text)}
 .file small{color:var(--muted);font-size:11.5px}
 .file svg{width:14px;height:14px;color:var(--red)}
+.jobs{width:min(820px,calc(100% - 32px));margin:0 auto 8px;display:grid;gap:6px}
+.job{padding:10px 12px;border:1px solid var(--line);border-left:3px solid var(--red);border-radius:8px;background:var(--surface)}
+.job.done{border-left-color:var(--ok)}
+.job.failed,.job.interrupted{border-left-color:var(--muted)}
+.job-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.job-title{font:600 13px/1.35 'IBM Plex Sans',sans-serif;color:var(--text);overflow-wrap:anywhere}
+.job-state{font:400 12.5px/1.35 'IBM Plex Sans',sans-serif;color:var(--muted)}
+.bar{height:4px;border-radius:2px;background:var(--surface-2);margin-top:8px;overflow:hidden}
+.bar span{display:block;height:100%;background:var(--red);border-radius:2px;transition:width 400ms var(--ease)}
 .uploads{width:min(820px,calc(100% - 32px));margin:0 auto 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .chip{display:inline-flex;align-items:center;gap:8px;max-width:100%;height:32px;padding:0 6px 0 10px;border-radius:6px;
   background:var(--surface);border:1px solid var(--line-strong);font:500 13px/1 'IBM Plex Sans',sans-serif;color:var(--text)}
@@ -292,6 +301,7 @@ dialog.help::backdrop{background:rgba(15,18,22,.45)}
   <main class="main">
     <div class="notice" id="notice" role="status" hidden></div>
     <div class="thread" id="thread" aria-live="polite"><div class="thread-inner" id="thread-inner"></div></div>
+    <div class="jobs" id="jobs" hidden aria-live="polite"></div>
     <div class="files" id="files" hidden></div>
     <div class="uploads" id="uploads" hidden aria-label="Files you uploaded to this chat"></div>
     <div class="composer-wrap">
@@ -395,12 +405,12 @@ const $ = (id) => document.getElementById(id);
 const els = {
   thread: $('thread'), inner: $('thread-inner'), recents: $('recents'), input: $('input'), send: $('send'), stop: $('stop'),
   composer: $('composer'), notice: $('notice'), files: $('files'), picker: $('picker'), select: $('agent-select'),
-  help: $('help'), uploads: $('uploads'), attach: $('attach'), fileInput: $('file-input'),
+  help: $('help'), uploads: $('uploads'), attach: $('attach'), fileInput: $('file-input'), jobs: $('jobs'),
 };
 const S = {
   agents: [], agent: 'staff', chats: [], chat: null, exchanges: [], live: null,
   run: null, busy: false, renaming: null, ticker: null,
-  uploads: [], pending: [], figures: {},
+  uploads: [], pending: [], figures: {}, jobs: [], jobsTimer: null,
 };
 
 // ── utilities ────────────────────────────────────────────────────────────────
@@ -624,10 +634,11 @@ function resetRun() {
 }
 function newChat() {
   resetRun();
-  S.chat = null; S.exchanges = []; S.uploads = []; S.pending = [];
+  S.chat = null; S.exchanges = []; S.uploads = []; S.pending = []; S.jobs = [];
+  clearTimeout(S.jobsTimer);
   setUrl(null);
   els.files.hidden = true;
-  renderPicker(); renderRecents(); renderNotice(); renderThread(); renderComposer(); renderUploads();
+  renderPicker(); renderRecents(); renderNotice(); renderThread(); renderComposer(); renderUploads(); renderJobs();
   closeSide();
   els.input.focus();
 }
@@ -646,7 +657,9 @@ async function openChat(id) {
   S.uploads = data.uploads || []; S.pending = [];
   setUrl(S.chat.id);
   renderPicker(); renderRecents(); renderNotice(data.history_error || ''); renderThread(true); renderUploads();
+  S.jobs = [];
   loadFiles();
+  loadJobs();
   if (data.run && data.run.active) {
     S.busy = true;
     S.run = { chatId: S.chat.id, key: data.run.key, after: 0 };
@@ -745,7 +758,7 @@ function applyEvent(ev) {
       break;
     case 'tool.started':
       flushNote(ex);
-      ex.steps.push({ kind: 'code', tool: ev.tool, code: ev.code, status: 'running', output: null });
+      ex.steps.push({ kind: 'code', tool: ev.tool, code: ev.code, args: ev.args || '', status: 'running', output: null });
       break;
     case 'tool.completed': case 'tool.failed': {
       const step = [...ex.steps].reverse().find((s) => s.kind === 'code' && s.status === 'running');
@@ -776,6 +789,7 @@ function finishRun() {
   renderRecents();
   if (S.chat && S.chat.id === chatId) {
     loadFiles();
+    loadJobs();  // the reply may have started a voter-profiler job
     if (ranCode) refreshExchanges(chatId);  // the saved turn has each step's output and any charts
   }
 }
@@ -803,7 +817,7 @@ function startTicker() {
   }, 1000);
 }
 function clusterHint(ex) {  // step 1 waiting a long time is almost always the cluster starting
-  const codeSteps = ex.steps.filter((s) => s.kind === 'code');
+  const codeSteps = ex.steps.filter((s) => s.kind === 'code' && isPython(s));
   return codeSteps.length === 1 && codeSteps[0].status === 'running' && Date.now() - ex.started > 20000;
 }
 
@@ -812,29 +826,39 @@ const THUMB_UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const THUMB_DOWN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 13V4h3v9h-3zm0 0l-4 8a2 2 0 01-2-2v-4H5.5a2 2 0 01-2-2.3l1.2-7A2 2 0 016.7 4H17"/></svg>';
 const FILE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg>';
 
+const TOOL_LABELS = {
+  voter_profiler_run: 'Voter profiler', voter_profiler_status: 'Voter profiler status',
+  people_research_rules: 'People-research rules',
+};
+const isPython = (s) => !s.tool || s.tool === 'execute_python';
 function stepHtml(step, n) {
   if (step.kind === 'note') return `<li class="step note">${md(step.text)}</li>`;
   const state = { running: 'Running…', done: 'Done', error: 'Error', stopped: 'Stopped' }[step.status] || '';
   const output = step.output
     ? `<details class="out"><summary>Output</summary><pre class="code"><code>${esc(step.output)}</code></pre></details>` : '';
-  return `<li class="step ${esc(step.status)}"><div class="step-head"><span class="step-dot" aria-hidden="true"></span>Step ${n}
-    <span class="step-state">· ${state}</span></div><pre class="code"><code>${esc(step.code || '(no code)')}</code></pre>${output}</li>`;
+  const label = isPython(step) ? `Step ${n}` : esc(TOOL_LABELS[step.tool] || step.tool);
+  const body = isPython(step) ? (step.code || '(no code)') : (step.args || '');
+  return `<li class="step ${esc(step.status)}"><div class="step-head"><span class="step-dot" aria-hidden="true"></span>${label}
+    <span class="step-state">· ${state}</span></div>${body ? `<pre class="code"><code>${esc(body)}</code></pre>` : ''}${output}</li>`;
 }
 function exchangeHtml(ex, index) {
   const live = ex === S.live;
   const codeSteps = ex.steps.filter((s) => s.kind === 'code').length;
   let n = 0;
   const open = ex.stepsOpen != null ? ex.stepsOpen : live;
+  const allPython = ex.steps.every((s) => s.kind !== 'code' || isPython(s));
   const steps = ex.steps.length
-    ? `<details class="steps" data-index="${index}"${open ? ' open' : ''}><summary>Python code executed
+    ? `<details class="steps" data-index="${index}"${open ? ' open' : ''}><summary>${allPython ? 'Python code executed' : 'Steps taken'}
         <span class="steps-count">${codeSteps} step${codeSteps === 1 ? '' : 's'}</span></summary>
         <ol class="step-list">${ex.steps.map((s) => stepHtml(s, s.kind === 'code' ? ++n : n)).join('')}</ol></details>` : '';
   let body = '';
   const text = ex.answer || (live ? ex.buffer : '');
   if (text) body += `<div class="answer">${md(text)}${live && !ex.answer ? '<span class="cursor" aria-hidden="true"></span>' : ''}</div>`;
   if (live && !ex.answer) {
-    const running = ex.steps.some((s) => s.kind === 'code' && s.status === 'running');
-    const label = ex.stopping ? 'Stopping…' : running ? `Running step ${codeSteps} on Databricks…` : text ? 'Writing…' : 'Working…';
+    const runningStep = ex.steps.find((s) => s.kind === 'code' && s.status === 'running');
+    const label = ex.stopping ? 'Stopping…'
+      : runningStep ? (isPython(runningStep) ? `Running step ${codeSteps} on Databricks…` : `${TOOL_LABELS[runningStep.tool] || runningStep.tool}…`)
+        : text ? 'Writing…' : 'Working…';
     body += `<div class="working"><span class="spinner" aria-hidden="true"></span><span>${label}</span>
       <span data-elapsed>${fmtDuration(Date.now() - ex.started)}</span></div>`;
     if (clusterHint(ex)) {
@@ -1021,6 +1045,40 @@ async function loadFiles() {
   els.files.hidden = !files.length;
   els.files.innerHTML = files.length ? '<span class="files-title">Files from this chat</span>' + files.map((f) =>
     `<a class="file" href="/ask/api/chats/${encodeURIComponent(chat.id)}/files/${encodeURIComponent(f.name)}" download="${esc(f.name)}">${FILE_ICON}${esc(f.name)}<small>${esc(fmtSize(f.size))}</small></a>`).join('') : '';
+}
+
+// ── voter profiler jobs (background; results land in the chat's files) ───────
+async function loadJobs() {
+  clearTimeout(S.jobsTimer);
+  const chat = S.chat;
+  if (!chat) { S.jobs = []; renderJobs(); return; }
+  let data;
+  try { data = await api('GET', `/ask/api/chats/${encodeURIComponent(chat.id)}/jobs`); } catch (e) { return; }
+  if (!S.chat || S.chat.id !== chat.id) return;
+  const wasRunning = new Set(S.jobs.filter((j) => j.state === 'running' || j.state === 'queued').map((j) => j.id));
+  S.jobs = data.jobs || [];
+  if (S.jobs.some((j) => j.state === 'done' && wasRunning.has(j.id))) loadFiles();
+  renderJobs();
+  if (S.jobs.some((j) => j.state === 'running' || j.state === 'queued')) S.jobsTimer = setTimeout(loadJobs, 8000);
+}
+function renderJobs() {
+  const recent = (j) => j.state !== 'done' || Date.now() / 1000 - (j.finished_at || 0) < 3600;
+  const shown = S.jobs.filter(recent);
+  els.jobs.hidden = !shown.length;
+  els.jobs.innerHTML = shown.map((j) => {
+    const what = j.kind === 'dossier' ? 'dossiers for' : 'screening';
+    const pct = j.total ? Math.min(100, Math.round((100 * (j.done || 0)) / j.total)) : 0;
+    const state = {
+      queued: 'Starting…',
+      running: `${j.phase === 'voter file' ? 'Matching to the voter file · ' : ''}${Number(j.done || 0).toLocaleString()} of ${j.total ? Number(j.total).toLocaleString() : '?'}`
+        + (j.searches != null ? ` · ${Number(j.searches).toLocaleString()} searches` : ''),
+      done: 'Finished: the results are under Files from this chat',
+      failed: `Failed: ${j.error || 'see the assistant'}`,
+      interrupted: 'Stopped (Mercury restarted). Ask the assistant to resume it.',
+    }[j.state] || j.state;
+    return `<div class="job ${esc(j.state)}"><div class="job-head"><span class="job-title">Voter profiler · ${what} ${esc(j.file || '')}</span>
+      <span class="job-state">${esc(state)}</span></div>${j.state === 'running' ? `<div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>` : ''}</div>`;
+  }).join('');
 }
 
 // ── uploads ──────────────────────────────────────────────────────────────────

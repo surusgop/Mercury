@@ -1895,7 +1895,7 @@ def apply_surus_hermes_styles(home: Path | None = None) -> None:
 # every start, but only once Databricks is configured (DATABRICKS_HOST plus a
 # token or service principal), so nothing changes before then.
 SURUS_AGENT_TOOLSETS = {
-    "staff": ["surus_databricks"],
+    "staff": ["surus_databricks", "surus_profiler"],   # surus_profiler: the voter profiler
     "optimizer": ["surus_databricks", "surus_optimizer"],
 }
 SURUS_AGENT_PLATFORMS = ("api_server", "signal", "cli")
@@ -2470,7 +2470,8 @@ ask_runs = RunManager(ask_store, ask_hermes, model_for=lambda _agent: surus_agen
 ASK = AskAPI(AskDeps(identity=ask_identity, agents=ask_agents_for, store=ask_store, runs=ask_runs,
                      api=ask_hermes, list_files=ask_list_files, open_file=ask_open_file,
                      feedback_sink=ask_feedback_sink, put_upload=ask_put_upload,
-                     upload_dir=MERCURY_DIR / "uploads", upload_max_bytes=_ask_upload_max_bytes()))
+                     upload_dir=MERCURY_DIR / "uploads", upload_max_bytes=_ask_upload_max_bytes(),
+                     jobs_dir=MERCURY_DIR / "voter-profiler" / "jobs"))
 
 
 def _script_json(value) -> str:

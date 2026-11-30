@@ -69,6 +69,58 @@ SURUS_PROCEDURE_SCHEMA = {
     },
 }
 
+PEOPLE_RESEARCH_SCHEMA = {
+    "name": "people_research_rules",
+    "description": (
+        "Load the voter profiler's people-research rules: who may be researched and how deeply (public "
+        "figures vs private people), name-only screening, namesake guards, partisan scoring, and what "
+        "never to output. Load and follow them before running the voter profiler or discussing its results."
+    ),
+    "parameters": {"type": "object", "properties": {}},
+}
+
+VOTER_PROFILER_RUN_SCHEMA = {
+    "name": "voter_profiler_run",
+    "description": (
+        "Run the Surus voter profiler on a CSV the user uploaded to this chat, in the background. "
+        "kind='screen': a roster of names (officials, board members, filers, candidates; columns first/last "
+        "name or one name column, ideally position): web screening for identity, partisan leaning with its "
+        "sources, and a voter-file match carrying each voter's state_file_id and external_id. "
+        "kind='dossier': voter records (an L2 export, or a CSV with state_file_id or external_id columns, "
+        "such as a screening or match result): one dossier per person. Dossiers default to private mode "
+        "(voter-file fields and household linkage only); mode='public' adds web, press and Wikidata research "
+        "and is ONLY for public figures. Rerunning the same file, kind, state and county resumes that job; "
+        "only_verdicts=['ambiguous','no_signal','error'] re-attacks just those names. Tell the user the "
+        "estimated cost this returns before or as it starts."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["screen", "dossier"]},
+            "file": {"type": "string", "description": "Name of the uploaded CSV, e.g. 'filers.csv'."},
+            "state": {"type": "string", "enum": ["IL", "WI", "MI"]},
+            "county": {"type": "string", "description": "County the roster is about, e.g. 'Cook'. Omit for statewide."},
+            "title": {"type": "string", "description": "Report title, e.g. 'Cook County board candidates'."},
+            "mode": {"type": "string", "enum": ["private", "public"], "description": "Dossiers only."},
+            "web_search": {"type": "boolean", "description": "Dossiers, private mode: add web search (mostly broker noise for private people)."},
+            "enrich": {"type": "boolean", "description": "Dossiers, private mode: add FEC donations and GDELT news."},
+            "deep_partisan": {"type": "boolean", "description": "Screening: two extra political searches per name."},
+            "only_verdicts": {"type": "array", "items": {"type": "string",
+                              "enum": ["confirmed_official", "likely", "ambiguous", "no_signal", "error"]}},
+            "limit": {"type": "integer", "description": "Only the first N names (a pilot run)."},
+            "budget": {"type": "integer", "description": "Stop after this many SerpApi searches (no cap by default)."},
+            "fresh": {"type": "boolean", "description": "Start over instead of resuming the earlier run of this file."},
+        },
+        "required": ["kind", "file", "state"],
+    },
+}
+
+VOTER_PROFILER_STATUS_SCHEMA = {
+    "name": "voter_profiler_status",
+    "description": "Progress and results of this chat's voter-profiler jobs (newest first), or of one job_id.",
+    "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}}},
+}
+
 
 def _int_env(name: str, default: int) -> int:
     try:
@@ -170,6 +222,41 @@ def surus_procedure(args: dict, **_) -> str:
     return path.read_text(encoding="utf-8")
 
 
+VOTER_PROFILER_DIR = Path(__file__).parent / "voter_profiler"
+_runner_module = None
+
+
+def _voter_profiler_runner():
+    """runner.py, loaded by path: the profiler's own modules have generic names
+    (report, records, match...), so its folder never goes on Hermes' sys.path."""
+    global _runner_module
+    if _runner_module is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("surus_voter_profiler_runner", VOTER_PROFILER_DIR / "runner.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _runner_module = module
+    return _runner_module
+
+
+def voter_profiler_run(args: dict, session_id: Optional[str] = None, task_id: Optional[str] = None, **_) -> str:
+    try:
+        return _voter_profiler_runner().start(session_id or task_id or "", args or {})
+    except Exception as exc:  # the agent gets the reason, not a crash
+        return f"ERROR: could not start the voter profiler: {type(exc).__name__}: {exc}"
+
+
+def voter_profiler_status(args: dict, session_id: Optional[str] = None, task_id: Optional[str] = None, **_) -> str:
+    try:
+        return _voter_profiler_runner().status(session_id or task_id or "", args or {})
+    except Exception as exc:
+        return f"ERROR: could not read the voter profiler's status: {type(exc).__name__}: {exc}"
+
+
+def people_research_rules(args: dict, **_) -> str:
+    return (VOTER_PROFILER_DIR / "people_research.md").read_text(encoding="utf-8")
+
+
 def register(ctx) -> None:
     from hermes_constants import get_hermes_home
     from .chatlog import ChatLog
@@ -184,6 +271,13 @@ def register(ctx) -> None:
     if profile == "optimizer":
         ctx.register_tool(name="surus_procedure", toolset="surus_optimizer", schema=SURUS_PROCEDURE_SCHEMA,
                           handler=surus_procedure)
+    if profile == "staff":
+        ctx.register_tool(name="voter_profiler_run", toolset="surus_profiler", schema=VOTER_PROFILER_RUN_SCHEMA,
+                          handler=voter_profiler_run)
+        ctx.register_tool(name="voter_profiler_status", toolset="surus_profiler",
+                          schema=VOTER_PROFILER_STATUS_SCHEMA, handler=voter_profiler_status)
+        ctx.register_tool(name="people_research_rules", toolset="surus_profiler", schema=PEOPLE_RESEARCH_SCHEMA,
+                          handler=people_research_rules)
 
     mercury_dir = Path(os.environ.get("MERCURY_DIR") or home / "plugin-data" / "surus_databricks")
     logging_on = (os.environ.get("CHAT_LOGGING", "true").strip().lower() not in ("false", "0", "no", "off")
