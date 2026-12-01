@@ -2,59 +2,112 @@
 import re
 
 import gdelt
+import webhits
 
 
 def _pct(x):
     return f"{x * 100:.0f}%" if isinstance(x, (int, float)) else "n/a"
 
 
-def _official_handles(profile):
-    facts = (((profile.get("records") or {}).get("entity") or {}).get("facts") or {})
-    out = {}
-    for key in ("twitter", "facebook", "instagram", "linkedin",
-                "youtube_channel", "tiktok", "official_website"):
-        for v in facts.get(key, []):
-            out.setdefault(key, []).append(str(v).lower())
+SEARCH_NAME = {"identity": "Web", "news": "Google News", "video": "YouTube", "platform_social": "Social media",
+               "platform_linkedin": "LinkedIn", "platform_facebook": "Facebook", "platform_instagram": "Instagram",
+               "platform_x_twitter": "X / Twitter", "platform_tiktok": "TikTok", "platform_reddit": "Reddit",
+               "platform_youtube": "YouTube channels", "platform_nextdoor": "Nextdoor"}
+TAG = {"own": "✔ own account", "likely": "likely theirs", "same name": "same name"}
+SHOW = 10  # hits shown per group; the JSON has them all
+
+
+def _search_name(label):
+    if "_prev_" in label:  # a search under an earlier last name
+        base, prev = label.split("_prev_", 1)
+        return f"{_search_name(base)}, as {prev.title()}"
+    return SEARCH_NAME.get(label) or (f'Extra term "{label[5:]}"' if label.startswith("term_") else label)
+
+
+def _md(text, n):
+    """Text safe inside a markdown line or link label, cut to n characters."""
+    s = re.sub(r"\s+", " ", str(text or "")).replace("[", "(").replace("]", ")").replace("|", "/").strip()
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
+def _hit_line(h, indent=""):
+    tags = [TAG.get(h.get("match"), h.get("match") or "")] + ([f"as {h['as']}"] if h.get("as") else [])
+    where = " — ".join(x for x in (h.get("source"), h.get("date")) if x)
+    line = (f"{indent}- [{' · '.join(tags)}] "
+            + (f"**{h['handle']}** " if h.get("handle") else "")
+            + f"[{_md(h.get('title'), 90)}]({h['url']})"
+            + (f" ({_md(where, 40)})" if where else "")
+            + (f" — {_md(h.get('snippet'), 160)}" if h.get("snippet") else ""))
+    if h.get("warning"):
+        line += f"\n{indent}  - ⚠ {h['warning']}"
+    return line
+
+
+def _hit_lines(hits, indent=""):
+    out = [_hit_line(h, indent) for h in hits[:SHOW]]
+    if len(hits) > SHOW:
+        out.append(f"{indent}- _…and {len(hits) - SHOW} more in the JSON._")
     return out
 
 
-def _name_tokens(name):
-    n = name.lower().replace(".", "").replace("-", "")
-    return {n.replace(" ", ""), n.replace(" ", "_"), "".join(n.split()[-1:]) + "".join(n.split()[:1])}
+def _query_text(q):
+    return _md(re.sub(r"\s+-site:\S+", "", str(q or "")), 120)
 
 
-DATA_BROKERS = ("whitepages.com", "411.com", "fastbackgroundcheck.com", "truepeoplesearch.com",
-                "fastpeoplesearch.com", "beenverified.com", "spokeo.com", "radaris.com",
-                "intelius.com", "mylife.com", "zabasearch.com", "cyberbackgroundchecks.com",
-                "usphonebook.com", "thatsthem.com", "peoplefinders.com", "nuwber.com")
+def render_web(profile):
+    """The dossier's web, news and social-media section, grouped by where each page lives."""
+    web = webhits.section(profile)
+    p = profile.get("person") or {}
+    L = ["\n## Web, news and social media\n"]
+    if not web.get("searches"):
+        return L + ["_Web search skipped._"]
+    hits = webhits.all_hits(web)
+    first = (p.get("first_name") or "").title()
+    names = [p.get("full_name") or ""] + [f"{first} {x.title()}" for x in p.get("previous_last_names") or []]
+    gone = web.get("removed") or {}
+    left_out = [f"{n} {what}" for n, what in (
+        (gone.get("people_search"), "people-search page(s)"), (gone.get("other_people"), "page(s) about other people"),
+        (gone.get("age_does_not_fit"), "page(s) giving an age that doesn't fit")) if n]
+    L.append(f"{len(hits)} page(s) name {' or '.join(n for n in names if n.strip())}."
+             + (f" Left out: {', '.join(left_out)}." if left_out else ""))
+    failed = [s for s in web["searches"] if s.get("error")]
+    if failed:
+        L.append(f"\n**{len(failed)} search(es) FAILED** ({', '.join(_search_name(s['search']) for s in failed)}): "
+                 "what they cover is unknown, not empty.")
 
+    L.append("\n### Social media\n")
+    social = web.get("social") or {}
+    for plat, on in social.items():
+        L.append(f"**{plat}**")
+        profiles = [h for h in on if h.get("kind") == "profile"]
+        mentions = [h for h in on if h.get("kind") != "profile"]
+        if profiles:
+            L.append("- Accounts:")
+            L += _hit_lines(profiles, "  ")
+        if mentions:
+            L.append("- Posts and pages that mention them:")
+            L += _hit_lines(mentions, "  ")
+        L.append("")
+    empty = [x for x in web.get("social_searched") or [] if x not in social]
+    if not social:
+        L.append("_Nothing on social media names them._")
+    if empty:
+        L.append(f"_Searched, nothing found: {', '.join(empty)}._")
 
-def _source_flag(url):
-    """Flag results whose source is unreliable for identity matching."""
-    u = url.lower()
-    if any(b in u for b in DATA_BROKERS):
-        return "⚠ broker"
-    if "google.com/goto?url=" in u:
-        return "↪ redirect"
-    return ""
+    L.append("\n### News\n")
+    L += _hit_lines(web.get("news") or []) or ["_No news stories name them._"]
+    L.append("\n### Other pages\n")
+    L += _hit_lines(web.get("pages") or []) or ["_No other pages name them._"]
 
-
-HANDLE_KEY = {"x_twitter": "twitter", "youtube": "youtube_channel"}
-KIND_TAG = {"own-official": "✔ own", "likely": "~ likely theirs", "same-name": "? same name",
-            "mention": "· mention"}
-KIND_ORDER = ["own-official", "likely", "same-name", "mention"]
-SECTION = {"identity": "Web", "news": "Google News", "video": "YouTube",
-           "platform_social": "Social media (Facebook, Instagram, X, TikTok, Nextdoor)",
-           "platform_linkedin": "LinkedIn", "platform_facebook": "Facebook", "platform_instagram": "Instagram",
-           "platform_x_twitter": "X / Twitter", "platform_tiktok": "TikTok", "platform_reddit": "Reddit",
-           "platform_youtube": "YouTube channel", "platform_nextdoor": "Nextdoor"}
-
-
-def _section(label):
-    if "_prev_" in label:  # a search under an earlier last name
-        base, prev = label.split("_prev_", 1)
-        return f"{_section(base)}, as {prev.title()}"
-    return SECTION.get(label) or (f'Search: "{label[5:]}"' if label.startswith("term_") else label)
+    L.append("\n### Searches run\n")
+    L.append("| Search | Query | Results | About them |\n|---|---|---|---|")
+    for s in web["searches"]:
+        q = f"`{_query_text(s.get('query'))}`"
+        if s.get("fallback"):
+            q += f", then without the place: `{_query_text(s['fallback'])}`"
+        kept = f"FAILED: {_md(s['error'], 60)}" if s.get("error") else str(s.get("kept", 0))
+        L.append(f"| {_search_name(s['search'])} | {q} | {s.get('results', 0)} | {kept} |")
+    return L
 
 
 def previous_names_line(p):
@@ -83,67 +136,18 @@ def voter_match_label(p):
     return f"{base}, {'confirmed' if m.get('confirmed') else 'unconfirmed'}"
 
 
-def _place_words(person):
-    """Words that tie a page to this voter's place: city, "<county> county", ZIP."""
-    words = []
-    city = (person.get("city") or "").strip().lower()
-    if len(city) > 2:
-        words.append(city)
-    county = (person.get("county") or "").strip().lower()
-    if len(county) > 2:
-        words.append(county if county.endswith("county") else f"{county} county")
-    z = str(person.get("zip") or "")[:5]
-    if len(z) == 5 and z.isdigit():
-        words.append(z)
-    return words
-
-
-def _has(text, word):
-    return re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])", text) is not None
-
-
-def hit_kind(label, result, profile):
-    """Whose page is this? own-official (a Wikidata handle), likely (their name and
-    their place), same-name (the name but not their place: maybe a namesake), or mention."""
-    p = profile["person"]
-    url = (result.get("url") or "").lower()
-    text = f"{result.get('title') or ''} {result.get('snippet') or ''}".lower()
-    for hs in _official_handles(profile).values():
-        for h in hs:
-            h = h.replace("https://", "").replace("http://", "").strip("/")
-            if len(h) > 3 and h in url:
-                return "own-official"
-    first = (p.get("first_name") or "").lower()
-    lasts = [x.lower() for x in [p.get("last_name") or "", *(p.get("previous_last_names") or [])] if x]
-    named = any(_has(text, last) and (not first or _has(text, first)) for last in lasts) or any(
-        len(tok) > 5 and tok in url for last in lasts for tok in _name_tokens(f"{first} {last}"))
-    if not named:
-        return "mention"
-    placed = any(_has(text, w) or (not w.isdigit() and w.replace(" ", "") in url) for w in _place_words(p))
-    return "likely" if placed else "same-name"
-
-
-def web_hits(profile):
-    """Every non-broker web result with its kind, in plan order."""
-    out = []
-    for label, res in (profile.get("web") or {}).items():
-        if isinstance(res, dict):
-            for r in res.get("results") or []:
-                if r.get("url") and _source_flag(r["url"]) != "⚠ broker":
-                    out.append((label, r, hit_kind(label, r, profile)))
-    return out
-
-
 def summary_row(profile):
     """One line of the dossier summary CSV."""
     p = profile.get("person") or {}
     s = profile.get("partisanship") or {}
     fec = profile.get("fec") or {}
     rec = profile.get("records") or {}
-    hits = web_hits(profile)
-    theirs = ("own-official", "likely")
-    likely = list(dict.fromkeys(r["url"] for _, r, k in hits if k in theirs))
-    social = list(dict.fromkeys(r["url"] for lbl, r, k in hits if lbl.startswith("platform_") and k in theirs))
+    web = webhits.section(profile)
+    hits = webhits.all_hits(web)
+    theirs = ("own", "likely")
+    likely = list(dict.fromkeys(h["url"] for h in hits if h["match"] in theirs))
+    on_social = [h for hs in (web.get("social") or {}).values() for h in hs if h["match"] in theirs]
+    social = list(dict.fromkeys(h["url"] for h in sorted(on_social, key=lambda h: h.get("kind") != "profile")))
     return {
         "state_file_id": p.get("state_file_id", ""), "external_id": p.get("external_id") or p.get("voter_id", ""),
         "name": p.get("full_name"), "age": p.get("age", ""), "city": p.get("city"), "county": p.get("county", ""),
@@ -154,7 +158,7 @@ def summary_row(profile):
         "wikidata": (rec.get("entity") or {}).get("qid", "") if rec.get("status") == "matched" else "",
         "fec_dem": fec.get("dem_total", 0), "fec_rep": fec.get("rep_total", 0),
         "news_mentions": ((profile.get("news") or {}).get("stats") or {}).get("count", 0),
-        "likely_theirs": len(likely), "same_name_only": sum(1 for _, _, k in hits if k == "same-name"),
+        "likely_theirs": len(likely), "same_name_only": sum(1 for h in hits if h["match"] == "same name"),
         "social_profiles": " | ".join(social[:5]), "top_links": " | ".join(likely[:5]),
         "score": s.get("score"), "label": s.get("label"), "confidence": s.get("confidence"),
         "caveats": " | ".join(profile.get("caveats") or []),
@@ -166,7 +170,6 @@ def render(profile) -> str:
     s = profile.get("partisanship") or {}
     rec = profile.get("records") or {}
     news = profile.get("news") or {}
-    web = profile.get("web") or {}
     tl = profile.get("timeline") or {}
     tone = profile.get("tone") or {}
     co = profile.get("co_occurring") or []
@@ -249,7 +252,7 @@ def render(profile) -> str:
                 if c["age_gap"] is not None:
                     sig += f", {c['age_gap']}y gap"
                 L.append(f"| {c['name']} | {c['age']} | {c['gender']} | {c['party']} | "
-                         f"{c['registered']} | {c['surname_display']} | {c['classification']}: {sig} |")
+                         f"{c['registered']} | {c['surname_display']} | {c['classification'].replace('_', ' ')}: {sig} |")
         else:
             L.append("\n- No other records at this address in the file.")
         if hh.get("surname_spelling_variants"):
@@ -287,39 +290,9 @@ def render(profile) -> str:
             for a in news["articles"][:10]:
                 L.append(f"- [{a['title'][:90]}]({a['url']}) — {a['domain']}, {a.get('seendate', '')}")
 
-    L.append("\n## Web, news and social media\n")
-    if web:
-        for label, res in web.items():
-            if isinstance(res, dict) and res.get("results"):
-                shown = [r for r in res["results"] if r.get("url") and _source_flag(r["url"]) != "⚠ broker"]
-                hidden = len(res["results"]) - len(shown)
-                kinds = [hit_kind(label, r, profile) for r in shown]
-                L.append(f"\n**{_section(label)}** ({len(res['results'])}) — likely theirs "
-                         f"{kinds.count('likely') + kinds.count('own-official')} · same name only "
-                         f"{kinds.count('same-name')} · other {kinds.count('mention')}")
-                ranked = sorted(zip(shown, kinds), key=lambda rk: KIND_ORDER.index(rk[1]))
-                for r, k in ranked[:8]:
-                    snip = (r.get("snippet") or "")[:140]
-                    tags = [KIND_TAG[k]] + ([_source_flag(r["url"])] if _source_flag(r["url"]) else [])
-                    title = (r.get("title") or r["url"])[:80]
-                    L.append(f"- [{' | '.join(tags)}] [{title}]({r['url']}) — {snip}")
-                if hidden:
-                    L.append(f"- _({hidden} data-broker hit(s) suppressed — see caveats)_")
-            elif isinstance(res, dict) and res.get("error"):
-                L.append(f"\n**{_section(label)}:** lookup FAILED — {res['error']} (unknown, not \"nothing found\")")
-    else:
-        L.append("_Web search skipped._")
+    L += render_web(profile)
 
     caveats = list(profile.get("caveats") or [])
-    broker_hits = sum(1 for res in (web or {}).values()
-                      if isinstance(res, dict)
-                      for r in res.get("results", [])
-                      if _source_flag(r.get("url", "")) == "⚠ broker")
-    if broker_hits:
-        caveats.append(
-            f"{broker_hits} result(s) came from data-broker aggregators (Whitepages/411/Spokeo-class "
-            f"sites). Those pages match on surname and city, not identity — do not treat them as "
-            f"facts about this person.")
     if caveats:
         L.append("\n## Caveats\n")
         for c in caveats:

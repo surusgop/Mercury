@@ -99,13 +99,26 @@ def search(engine="google", use_cache=True, **params):
     return data, {"cached": False}
 
 
+def _no_results(err):
+    """SerpApi reports an empty result page as an error; it isn't a failed search."""
+    return "hasn't returned any results" in str(err or "")
+
+
+# Google answers a query it can't match by searching a corrected one ("Lucya" -> "Lucia")
+# or a looser one; SerpApi says so here. Those results are about someone else.
+NOT_THIS_QUERY = ("Showing results for (fixed spelling)", "Empty showing fixed spelling results")
+
+
 def google(q, num=100, pages=1, extra=None):
-    """Paginated Google web search, deduped by link."""
+    """Paginated Google web search, deduped by link. Never Google's corrected spelling (nfpr)."""
     out, seen = [], set()
     for p in range(pages):
-        data, meta = search("google", q=q, num=min(num, 100), start=p * 10, **dict(extra or {}))
+        data, meta = search("google", q=q, num=min(num, 100), start=p * 10, nfpr=1, **dict(extra or {}))
         if data.get("error"):
-            return {"error": data["error"], "results": out}
+            return {"results": out} if _no_results(data["error"]) else {"error": data["error"], "results": out}
+        state = (data.get("search_information") or {}).get("organic_results_state") or ""
+        if state in NOT_THIS_QUERY:
+            return {"results": out, "note": f"Google had nothing for this exact query ({state})"}
         for r in data.get("organic_results", []):
             link = r.get("link")
             if not link or link in seen:
@@ -129,7 +142,7 @@ def google_news(q, pages=1, sort="date"):
     for p in range(pages):
         data, _ = search("google_news", q=q, start=p * 10, sort_by=sort)
         if data.get("error"):
-            return {"error": data["error"], "results": out}
+            return {"results": out} if _no_results(data["error"]) else {"error": data["error"], "results": out}
         for r in data.get("news_results", []):
             link = r.get("link")
             if not link or link in seen:

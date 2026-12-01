@@ -329,7 +329,7 @@ def run_dossiers(job):
             profile = profiler.build_profile(person, extra_terms=extra_terms, do_web=True,
                                              delay=float(opts.get("delay", 1.2)), depth=depth,
                                              all_records=records, fec_lookup=bool(opts.get("fec")))
-            spent += est
+            spent += profiler.searches_run(profile, est)
             path.write_text(json.dumps(profile, indent=2, default=str), encoding="utf-8")
             (folder / f"{vid}.md").write_text(report.render(profile), encoding="utf-8")
         summary.append(report.summary_row(profile))
