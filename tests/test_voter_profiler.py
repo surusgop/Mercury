@@ -53,6 +53,16 @@ def voter(first, last, sfid, ext, county="COOK", district="COOK CNTY DIST 05", m
             "state_upper_district": 3, "state_lower_district": 5, "ward": None, "address1": address, "state": "IL"}
 
 
+def nora(**over):
+    """A made-up voter in the situation where a dossier lost the maiden name."""
+    return {**voter("Nora", "Quill", "SF268", "LALIL268", middle="Jean", born="1997-02-19",
+                    address="1 ELM ST", zip_code="60067"), "city": "PALATINE", **over}
+
+
+BRANDT = [{"external_id": "LALIL268", "state_file_id": "SF268", "previous_last_name": "BRANDT",
+          "first_seen": "2024-09-23", "last_seen": "2026-02-09"}]
+
+
 class JurisdictionTests(unittest.TestCase):
     def tearDown(self):
         jurisdiction.configure("WI", "Milwaukee")
@@ -115,6 +125,15 @@ class VoterMatchTests(unittest.TestCase):
         self.assertIn("Illinois has no party registration", merged[0]["sources_reasoning"])
         self.assertIn("No score emitted", merged[0]["sources_reasoning"])  # blank is not a midpoint
 
+    def test_the_lists_city_breaks_a_tie_and_never_invents_one(self):
+        idx = match.index_rows([{**voter("EVA", "MOSS", "SF1", "LALIL1"), "city": "PALATINE"},
+                                {**voter("EVA", "MOSS", "SF2", "LALIL2"), "city": "EVANSTON"}])
+        got = match.match_person("Eva", "Moss", "", idx, city="Palatine")
+        self.assertEqual((got["confidence"], got["record"]["state_file_id"]), ("disambiguated", "SF1"))
+        self.assertIn("city Palatine", got["reason"])
+        self.assertEqual(match.match_person("Eva", "Moss", "", idx, city="Geneva")["confidence"], "ambiguous")
+        self.assertEqual(match.match_person("Eva", "Moss", "", idx)["confidence"], "ambiguous")
+
 
 class RosterTests(unittest.TestCase):
     def test_rosters_with_different_headers(self):
@@ -166,6 +185,20 @@ class PreviousNamesTests(unittest.TestCase):
         self.assertEqual(previous_names.lookup([], query=lambda sql: 1 / 0), {})
 
 
+class PreviousNamesByEitherIdTests(unittest.TestCase):
+    def test_a_state_file_id_alone_finds_the_earlier_name_and_the_uploads_names_are_kept(self):
+        seen = []
+        rows = [{"external_id": "LALIL1", "state_file_id": "SF1", "previous_last_name": "SMITH",
+                 "first_seen": "2024-09-23", "last_seen": "2025-03-10"}]
+        people = [{"state_file_id": "SF1", "external_id": "", "last_name": "LEE",
+                   "previous_names": [{"last_name": "Smith", "source": "upload"},
+                                      {"last_name": "Jones", "source": "upload"}]}]
+        self.assertEqual(previous_names.attach(people, query=lambda sql: (seen.append(sql), rows)[1]), 1)
+        self.assertIn("state_file_id IN ('SF1')", seen[0])
+        self.assertNotIn("external_id IN", seen[0])
+        self.assertEqual(people[0]["previous_last_names"], ["SMITH", "Jones"])  # Smith once, the voter file's
+
+
 class ProfilePlanTests(unittest.TestCase):
     PERSON = {"full_name": "Ann Lee", "city": "Evanston", "state": "IL"}
 
@@ -188,6 +221,11 @@ class ProfilePlanTests(unittest.TestCase):
         plan = queryplan.profile_plan(self.PERSON, ["obituary", "church"], "quick")
         self.assertEqual(queryplan.estimate_cost(plan), 5)
         self.assertEqual(dict(plan)["term_obituary"]["q"], '"Ann Lee" "Evanston" IL obituary')
+        county_only = {"full_name": "Ann Lee", "first_name": "Ann", "county": "COOK", "state": "IL",
+                       "previous_last_names": ["Smith"]}
+        plan = dict(queryplan.profile_plan(county_only, None, "quick"))
+        self.assertEqual(plan["identity"]["q"], '"Ann Lee" "COOK County" IL')  # no city: the county
+        self.assertEqual(plan["identity_prev_Smith"]["q"], '"Ann Smith" "COOK County" IL')
 
 
 class WikidataBirthYearTests(unittest.TestCase):
@@ -449,6 +487,78 @@ class JobTests(unittest.TestCase):
         status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
         self.assertIn("earlier last names not looked up: TABLE_OR_VIEW_NOT_FOUND", status["result"]["warning"])
         self.assertEqual(len(self.calls), 3)  # no searches under earlier names
+
+    def summary(self, job_dir):
+        return list(csv.DictReader(open(job_dir / "out" / "people_dossier_summary.csv", encoding="utf-8")))
+
+    def test_a_name_list_is_matched_to_the_voter_file_and_searched_under_the_earlier_name(self):
+        # Names and a city, no ids. This used to be read as an L2 export without ids, so
+        # the dossier lost the voter, the city and the maiden name.
+        self.fake_cluster(lambda sql: [nora()], previous=BRANDT)
+        self.fake_profile_sources()
+        job_dir = self.make_job("dossier", "First Name,Last Name,City\nNora,Quill,Geneva\n")
+        self.assertEqual(jobmod.main(job_dir), 0)
+        self.assertIn("('QUILL', 'NORA')", self.queries[0])  # the screening matcher, by name
+        self.assertIn("external_id IN ('LALIL268')", self.queries[1])  # then the voter's full row
+        (row,) = self.summary(job_dir)
+        self.assertEqual((row["state_file_id"], row["external_id"], row["city"], row["county"]),
+                         ("SF268", "LALIL268", "PALATINE", "COOK"))
+        self.assertEqual((row["previous_last_names"], row["voter_match"]), ("BRANDT", "by name (unique), confirmed"))
+        self.assertIn('"Nora Quill" "PALATINE" IL', self.calls)
+        self.assertIn('"Nora BRANDT" "PALATINE" IL', self.calls)  # and under the maiden name
+        self.assertEqual(self.wikidata, [("Nora Quill", 1997)])  # birth year from the voter file
+        dossier = (job_dir / "out" / "dossiers" / "LALIL268.md").read_text(encoding="utf-8")
+        self.assertIn("**Earlier last name:** BRANDT (in the voter file 2024-09-23 to 2026-02-09)", dossier)
+        self.assertIn("the upload says Geneva, the voter file says PALATINE", dossier)
+
+    def test_a_screening_result_is_taken_as_already_matched(self):
+        screened = ("last,first,match_confidence,voter_state_file_id,voter_external_id,voter_previous_last_names,"
+                    "voter_birthdate,voter_city,voter_zip,voter_county\n"
+                    "Quill,Nora,unique,SF268,LALIL268,BRANDT,1997-02-19,PALATINE,60067,COOK\n")
+        self.fake_cluster(lambda sql: [])  # not even in today's voter file: the screening's columns carry it
+        self.fake_profile_sources()
+        job_dir = self.make_job("dossier", screened)
+        self.assertEqual(jobmod.main(job_dir), 0)
+        self.assertFalse(any("WITH roster" in q for q in self.queries))  # never re-matched by name
+        (row,) = self.summary(job_dir)
+        self.assertEqual((row["state_file_id"], row["external_id"], row["city"], row["previous_last_names"]),
+                         ("SF268", "LALIL268", "PALATINE", "BRANDT"))
+        self.assertEqual(row["voter_match"], "by id, confirmed")
+        self.assertEqual(self.wikidata, [("Nora Quill", 1997)])  # birth year from voter_birthdate
+        self.assertIn('"Nora BRANDT" "PALATINE" IL', self.calls)
+        dossier = (job_dir / "out" / "dossiers" / "LALIL268.md").read_text(encoding="utf-8")
+        self.assertIn("**Earlier last name:** BRANDT (from the uploaded list)", dossier)
+
+    def test_a_voter_without_a_birthdate_keeps_the_id_and_the_earlier_name_search(self):
+        rows = [nora(birthdate=None), {**voter("Jo", "Park", "SF8", "LALIL8", born=None), "city": "EVANSTON"}]
+        hale = [{"external_id": "LALIL8", "state_file_id": "SF8", "previous_last_name": "HALE",
+                 "first_seen": "2024-09-23", "last_seen": "2025-03-10"}]
+        self.fake_cluster(lambda sql: rows, previous=BRANDT + hale)
+        self.fake_profile_sources()
+        job_dir = self.make_job("dossier", "first,last,state_file_id\nNora,Quill,SF268\nJo,Park,\n")
+        self.assertEqual(jobmod.main(job_dir), 0)
+        got = {r["external_id"]: r for r in self.summary(job_dir)}
+        self.assertEqual([(r["state_file_id"], r["previous_last_names"], r["voter_match"]) for r in got.values()],
+                         [("SF268", "BRANDT", "by id, unconfirmed"), ("SF8", "HALE", "by name (unique), unconfirmed")])
+        self.assertIn('"Nora BRANDT" "PALATINE" IL', self.calls)
+        self.assertIn('"Jo HALE" "EVANSTON" IL', self.calls)
+        status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(status["result"]["voter_file"], {"by_id": 1, "by_name": 1, "not_matched": 0, "unconfirmed": 2})
+        self.assertIn("Voter-file match unconfirmed", got["LALIL8"]["caveats"])
+        self.assertIn("the id is kept", got["LALIL8"]["caveats"])
+
+    def test_a_name_several_voters_share_is_profiled_unmatched(self):
+        self.fake_cluster(lambda sql: [{**voter("Eva", "Moss", "SF1", "LALIL1"), "city": "PALATINE"},
+                                       {**voter("Eva", "Moss", "SF2", "LALIL2"), "city": "EVANSTON"}])
+        self.fake_profile_sources()
+        job_dir = self.make_job("dossier", "First Name,Last Name,City\nEva,Moss,Geneva\n")
+        self.assertEqual(jobmod.main(job_dir), 0)
+        (row,) = self.summary(job_dir)
+        self.assertEqual((row["state_file_id"], row["external_id"], row["city"]), ("", "", "Geneva"))
+        self.assertEqual(row["voter_match"], "not matched (ambiguous)")
+        self.assertEqual(self.prev_queries, [])  # no voter id, so no earlier names
+        self.assertIn('"Eva Moss" "Geneva" IL', self.calls)
+        self.assertIn("Not matched to the voter file", row["caveats"])
 
     def test_dossiers_from_an_l2_export_get_their_state_file_ids(self):
         self.fake_cluster(lambda sql: [{"external_id": "LALIL7", "state_file_id": "SF7"}])

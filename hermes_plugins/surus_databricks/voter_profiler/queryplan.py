@@ -8,8 +8,8 @@ credit):
   standard  quick + LinkedIn on its own                               ~4
   deep      identity (2 pages), news, each platform on its own, video ~12
 
-Every query carries the voter's city, so a common name doesn't return every
-namesake in the country. Extra terms (e.g. "obituary", "church") add one
+Every query carries the voter's city (or "<county> County" when the city is
+unknown), so a common name doesn't return every namesake in the country. Extra terms (e.g. "obituary", "church") add one
 search each. A voter with an earlier last name in the voter file (a maiden
 name, say) is also searched under it: web and social media, plus news at deep
 depth (2 or 3 more searches per earlier name).
@@ -39,6 +39,9 @@ def profile_plan(person, extra_terms=None, depth="standard"):
     depth = depth if depth in DEPTHS else "standard"
     name = person["full_name"]
     city = (person.get("city") or "").strip()
+    county = (person.get("county") or "").strip()
+    if not city and county:  # no city: the county still tells namesakes apart
+        city = county if county.lower().endswith("county") else f"{county} County"
     state = (person.get("state") or "").strip()
     base = " ".join(x for x in (f'"{name}"', f'"{city}"' if city else "", state) if x)
     plan = [

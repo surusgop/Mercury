@@ -150,7 +150,8 @@ def voter_profile(name, birth_year):
     senator and two historical figures), so a match is accepted only when its
     birth year agrees with the voter file. Most voters have no entry at all."""
     if not birth_year:
-        return {"status": "no_match", "detail": {"reason": "no birth year in the voter record to confirm a match"}}
+        return {"status": "no_match", "detail": {"reason": "Wikidata not checked: no birth year to tell this voter "
+                                                           "from a famous namesake (the voter-file match is separate)"}}
     found = wikidata_lookup(name)
     if found.get("error") == "no wikidata match":
         return {"status": "no_match", "detail": {"reason": "no Wikidata entry with this name"}}

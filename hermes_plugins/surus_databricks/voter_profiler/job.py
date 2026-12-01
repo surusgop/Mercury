@@ -12,8 +12,9 @@ Two kinds of job:
   screen   a roster of names (officials, filers, candidates): web screening, partisan
            leaning with its reasons, and a conservative voter-file match carrying the
            state file id and external (L2) id. The SEI workflow, for any IL/WI/MI county.
-  dossier  voter records (an L2 export, or a list of state file / external ids):
-           a full profile for every voter (profiler.py): voter file and household,
+  dossier  people to profile: an L2 export, a screening or match result, a list of
+           voter ids, or plain names (matched to the voter file by name; resolve.py).
+           A full profile for every voter (profiler.py): voter file and household,
            FEC, news, web and social media; `depth` sets the searches per voter.
 
 When a job finishes, its deliverables are copied to the chat's files on the Volume,
@@ -263,100 +264,18 @@ def run_screen(job):
 
 
 # ── dossiers (profiler.py) ────────────────────────────────────────────────────
-ID_COLUMNS = {"state_file_id": ("state_file_id", "voter_state_file_id", "state voter id", "state_voter_id"),
-              "external_id": ("external_id", "voter_external_id", "l2 voter id", "lalvoterid", "l2_voter_id")}
-
-
-def _id_lists(path):
-    """state file ids and external ids listed in a CSV (e.g. a screening or match result)."""
-    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
-        rows = list(csv.DictReader(f))
-    found = {"state_file_id": [], "external_id": []}
-    for r in rows:
-        low = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
-        for kind, names in ID_COLUMNS.items():
-            for n in names:
-                if low.get(n):
-                    found[kind].append(low[n])
-                    break
-    return {k: list(dict.fromkeys(v)) for k, v in found.items()}
-
-
-def _quote(values):
-    return ", ".join("'" + re.sub(r"[^A-Za-z0-9_-]", "", v) + "'" for v in values if re.sub(r"[^A-Za-z0-9_-]", "", v))
-
-
-VOTER_COLS = """state_file_id, external_id, first_name, middle_name, last_name, birthdate, sex, registered_at,
-  `registered_address.address1` AS address1, `registered_address.city` AS city,
-  `registered_address.state` AS state, `registered_address.zip` AS zip, `registered_address.county` AS county,
-  `precinct.name` AS precinct, state_upper_district, state_lower_district"""
-
-
-def _person_from_voter(v):
-    """A voter-file row in the shape parsers.normalize() gives an L2 export row."""
-    age, born = "", ""
-    b = str(v.get("birthdate") or "")
-    if b[:4].isdigit():
-        born, age = b[:4], str(time.gmtime().tm_year - int(b[:4]))
-    first, last = v.get("first_name") or "", v.get("last_name") or ""
-    return {"voter_id": v.get("external_id") or "", "state_file_id": v.get("state_file_id") or "",
-            "external_id": v.get("external_id") or "", "first_name": first, "middle_name": v.get("middle_name") or "",
-            "last_name": last, "full_name": " ".join(x for x in (first, last) if x),
-            "address": v.get("address1") or "", "city": v.get("city") or "", "state": v.get("state") or "",
-            "zip": v.get("zip") or "", "gender": v.get("sex") or "", "age": age, "birth_year": born,
-            # No party registration in IL, WI or MI: a party column would be modeled; leave it out.
-            "registered_party": "", "reg_date": str(v.get("registered_at") or ""), "county": v.get("county") or "",
-            "precinct": v.get("precinct") or "", "household_parties": "", "raw": {}}
-
-
 def load_people(job):
-    """(people to profile, all records for household linkage)."""
-    import cluster
-    import parsers
-
-    path = job.spec["input"]
-    exported = [p for p in parsers.parse_file(path) if p.get("full_name")]
-    if exported:  # an L2 export: profile its own records, as the tool was built to
-        return _with_previous_names(job, _with_state_ids(job, exported)), exported
-    ids = _id_lists(path)
-    if ids["state_file_id"] or ids["external_id"]:
-        conds = []
-        if ids["state_file_id"]:
-            conds.append(f"state_file_id IN ({_quote(ids['state_file_id'])})")
-        if ids["external_id"]:
-            conds.append(f"external_id IN ({_quote(ids['external_id'])})")
-        targets = cluster.query(f"SELECT {VOTER_COLS} FROM universal.deltatables.vcs_gold WHERE {' OR '.join(conds)}")
-        people = [_person_from_voter(v) for v in targets]
-        # Household linkage inside the licensed voter file: everyone registered at the same addresses.
-        keys = {(p["address"], p["zip"]) for p in people if p["address"] and p["zip"]}
-        records = list(people)
-        if keys:
-            pairs = " OR ".join(f"(`registered_address.address1` = '{a.replace(chr(39), chr(39) * 2)}' AND "
-                                f"`registered_address.zip` = '{re.sub(r'[^0-9-]', '', z)}')" for a, z in sorted(keys))
-            co = cluster.query(f"SELECT {VOTER_COLS} FROM universal.deltatables.vcs_gold WHERE {pairs}")
-            known = {p["external_id"] for p in people}
-            records += [_person_from_voter(v) for v in co if v.get("external_id") not in known]
-        return _with_previous_names(job, people), records
-    raise ValueError("no voter records found: upload an L2 export, or a CSV with state_file_id or "
-                     "external_id columns (for example a screening or match result)")
-
-
-def _with_state_ids(job, people):
-    """The L2 Voter ID is the voter file's external_id: look up each state file id."""
-    import cluster
-    ext = [p["voter_id"] for p in people if p.get("voter_id")]
-    by_ext = {}
-    if ext:
-        try:
-            rows = cluster.query("SELECT external_id, state_file_id FROM universal.deltatables.vcs_gold "
-                                 f"WHERE external_id IN ({_quote(ext)})")
-            by_ext = {r["external_id"]: r["state_file_id"] for r in rows}
-        except Exception as exc:  # the dossiers are still worth delivering
-            _warn(job, f"state file ids not looked up: {exc}")
-    for p in people:
-        p["external_id"] = p.get("voter_id", "")
-        p["state_file_id"] = by_ext.get(p.get("voter_id"), "")
-    return people
+    """(people to profile, all records for household linkage). Every row is tied to its
+    voter (resolve.py): an id in the upload is kept as given, a name is matched with the
+    screening matcher, and the voter's full row comes from the voter file."""
+    import resolve
+    people, records, counts = resolve.resolve(job.spec["input"], warn=lambda note: _warn(job, note))
+    if not people:
+        raise ValueError("no people found: upload an L2 export, a screening or match result, or a list "
+                         "with first and last names (state_file_id or external_id columns are used when present)")
+    job.voter_counts = counts
+    job.save(message=resolve.describe(counts))
+    return _with_previous_names(job, people), records
 
 
 def _warn(job, note):
@@ -369,11 +288,11 @@ def _with_previous_names(job, people):
     import previous_names
     try:
         n = previous_names.attach(people)
-        job.save(message=f"{n} of {len(people)} have an earlier last name in the voter file")
-    except Exception as exc:  # the dossiers are still worth delivering
+        job.save(message=f"{n} of {len(people)} have an earlier last name")
+    except Exception as exc:  # the dossiers are still worth delivering (with any names the upload gave)
         for p in people:
             p.setdefault("previous_names", [])
-            p.setdefault("previous_last_names", [])
+            p["previous_last_names"] = [x["last_name"] for x in p["previous_names"]]
         _warn(job, f"earlier last names not looked up: {exc}")
     return people
 
@@ -398,7 +317,7 @@ def run_dossiers(job):
     summary, spent = [], 0
     job.save(phase="dossiers", total=len(people), done=0, searches=0, message=f"Profiling {len(people)} people")
     for i, person in enumerate(people, 1):
-        vid = re.sub(r"[^A-Za-z0-9_-]", "_", person.get("voter_id") or f"record-{i}")
+        vid = re.sub(r"[^A-Za-z0-9_-]", "_", person.get("voter_id") or person.get("state_file_id") or f"record-{i}")
         path = folder / f"{vid}.json"
         if path.exists():  # resumed run: already done
             profile = json.loads(path.read_text(encoding="utf-8"))
@@ -427,6 +346,7 @@ def run_dossiers(job):
         for f in sorted(folder.iterdir()):
             z.write(f, f.name)
     return [csv_path, zip_path], {"people": len(summary), "depth": depth, "searches": spent,
+                                  "voter_file": getattr(job, "voter_counts", {}),
                                   "likely_theirs": sum(1 for r in summary if r.get("likely_theirs")),
                                   **({"warning": job.warning} if job.warning else {})}
 
