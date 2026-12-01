@@ -10,7 +10,9 @@ credit):
 
 Every query carries the voter's city, so a common name doesn't return every
 namesake in the country. Extra terms (e.g. "obituary", "church") add one
-search each.
+search each. A voter with an earlier last name in the voter file (a maiden
+name, say) is also searched under it: web and social media, plus news at deep
+depth (2 or 3 more searches per earlier name).
 """
 
 PLATFORMS = {
@@ -30,6 +32,7 @@ SOCIAL = ('"{name}" {city} (site:facebook.com OR site:instagram.com OR site:x.co
 
 DEPTHS = ("quick", "standard", "deep")
 MAX_EXTRA_TERMS = 5
+MAX_PREVIOUS = 2   # earlier last names searched per voter
 
 
 def profile_plan(person, extra_terms=None, depth="standard"):
@@ -52,9 +55,24 @@ def profile_plan(person, extra_terms=None, depth="standard"):
         if depth == "standard":
             plan.append(("platform_linkedin", {"engine": "google",
                                                "q": PLATFORMS["linkedin"].format(name=name, city=city or state)}))
+    first = (person.get("first_name") or name.split(" ")[0]).strip()
+    for prev in [str(p).strip() for p in (person.get("previous_last_names") or []) if str(p).strip()][:MAX_PREVIOUS]:
+        alt = f"{first} {prev}"
+        plan.append((f"identity_prev_{prev}", {"engine": "google", "q": " ".join(
+            x for x in (f'"{alt}"', f'"{city}"' if city else "", state) if x)}))
+        if depth == "deep":
+            plan.append((f"news_prev_{prev}", {"engine": "google_news",
+                                               "q": " ".join(x for x in (f'"{alt}"', city or state) if x)}))
+        plan.append((f"platform_social_prev_{prev}", {"engine": "google",
+                                                      "q": SOCIAL.format(name=alt, city=city or state)}))
     for t in [str(t).strip() for t in (extra_terms or []) if str(t).strip()][:MAX_EXTRA_TERMS]:
         plan.append((f"term_{t}", {"engine": "google", "q": f"{base} {t}"}))
     return plan
+
+
+def previous_name_cost(depth="standard"):
+    """Extra searches for each earlier last name a voter has (see previous_names.py)."""
+    return 3 if depth == "deep" else 2
 
 
 def per_person_cost(depth="standard", extra_terms=None):

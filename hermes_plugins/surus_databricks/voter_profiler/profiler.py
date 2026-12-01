@@ -106,9 +106,12 @@ def build_profile(person, extra_terms=None, do_web=True, delay=1.2, depth="stand
 
     if fec_lookup and person.get("city"):
         print("  FEC contributions...", end=" ", flush=True)
+        variants = [f"{last}, {person['first_name']}" for last in
+                    [person["last_name"], *(person.get("previous_last_names") or [])[:2]]]
         profile["fec"] = fec.contributions(
             person["first_name"], person["last_name"],
             city=person["city"] or None, state=person["state"] or None,
+            variants=variants if len(variants) > 1 else None,
         )
         print(f"{len(profile['fec'].get('records', []))} records"
               + (f" ERR {profile['fec']['error']}" if profile["fec"].get("error") else ""))
@@ -161,6 +164,10 @@ def build_profile(person, extra_terms=None, do_web=True, delay=1.2, depth="stand
         profile["caveats"].append(
             f"FEC lookup failed ({profile['fec']['error']}) — donation history is UNKNOWN, "
             f"not absent. Retry later or set a real FEC_API_KEY.")
+    if person.get("previous_last_names"):
+        profile["caveats"].append(
+            "Earlier last name(s) come from archived copies of the voter file: the same voter id "
+            "under another last name. FEC and the web and social searches also ran under them.")
     if any(v.get("results") for v in profile["web"].values() if isinstance(v, dict)):
         profile["caveats"].append(
             "Web and social-media hits are matched on name and place, not identity. "

@@ -91,7 +91,9 @@ VOTER_PROFILER_RUN_SCHEMA = {
         "FEC donations, news, web and social media (Facebook, Instagram, X, TikTok, LinkedIn...). Each web or "
         "social hit is tagged 'likely theirs' (their name and their city or county) or 'same name' (may be a "
         "namesake). depth sets searches per voter: quick ~3, standard ~4, deep ~12 (every platform searched "
-        "on its own). Rerunning the same file, kind, state and county resumes that job; "
+        "on its own). Earlier last names (a maiden name, say) come from archived copies of the voter file "
+        "(same voter id, another last name); those voters are also searched under them, 2-3 searches more "
+        "per earlier name, and screening matches list them. Rerunning the same file, kind, state and county resumes that job; "
         "only_verdicts=['ambiguous','no_signal','error'] re-attacks just those names. Tell the user the "
         "estimated cost this returns before or as it starts."
     ),

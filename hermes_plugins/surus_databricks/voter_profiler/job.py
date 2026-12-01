@@ -241,6 +241,13 @@ def run_screen(job):
         voter_note = None
     except Exception as exc:  # the web results are still worth delivering
         matches, voter_note = {}, f"voter-file match failed: {exc}"
+    records = [m["record"] for m in matches.values() if isinstance(m, dict) and m.get("record")]
+    if records:
+        import previous_names
+        try:
+            previous_names.attach(records)
+        except Exception as exc:  # the match itself is still good
+            voter_note = "; ".join(x for x in (voter_note, f"earlier last names not looked up: {exc}") if x)
     (job.out / "voter_match.json").write_text(json.dumps(matches, indent=2, default=str), encoding="utf-8")
 
     rows = merge_final.merge(people, screened, matches)
@@ -310,7 +317,7 @@ def load_people(job):
     path = job.spec["input"]
     exported = [p for p in parsers.parse_file(path) if p.get("full_name")]
     if exported:  # an L2 export: profile its own records, as the tool was built to
-        return _with_state_ids(job, exported), exported
+        return _with_previous_names(job, _with_state_ids(job, exported)), exported
     ids = _id_lists(path)
     if ids["state_file_id"] or ids["external_id"]:
         conds = []
@@ -329,7 +336,7 @@ def load_people(job):
             co = cluster.query(f"SELECT {VOTER_COLS} FROM universal.deltatables.vcs_gold WHERE {pairs}")
             known = {p["external_id"] for p in people}
             records += [_person_from_voter(v) for v in co if v.get("external_id") not in known]
-        return people, records
+        return _with_previous_names(job, people), records
     raise ValueError("no voter records found: upload an L2 export, or a CSV with state_file_id or "
                      "external_id columns (for example a screening or match result)")
 
@@ -345,11 +352,29 @@ def _with_state_ids(job, people):
                                  f"WHERE external_id IN ({_quote(ext)})")
             by_ext = {r["external_id"]: r["state_file_id"] for r in rows}
         except Exception as exc:  # the dossiers are still worth delivering
-            job.warning = f"state file ids not looked up: {exc}"
-            job.save(message=job.warning)
+            _warn(job, f"state file ids not looked up: {exc}")
     for p in people:
         p["external_id"] = p.get("voter_id", "")
         p["state_file_id"] = by_ext.get(p.get("voter_id"), "")
+    return people
+
+
+def _warn(job, note):
+    job.warning = f"{job.warning}; {note}" if job.warning else note
+    job.save(message=note)
+
+
+def _with_previous_names(job, people):
+    """Earlier last names from the archived voter-file snapshots (previous_names.py)."""
+    import previous_names
+    try:
+        n = previous_names.attach(people)
+        job.save(message=f"{n} of {len(people)} have an earlier last name in the voter file")
+    except Exception as exc:  # the dossiers are still worth delivering
+        for p in people:
+            p.setdefault("previous_names", [])
+            p.setdefault("previous_last_names", [])
+        _warn(job, f"earlier last names not looked up: {exc}")
     return people
 
 

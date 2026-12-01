@@ -14,7 +14,7 @@ VOTER_FIELDS = ("birthdate", "city", "zip", "county", "county_district",
                 "precinct", "registered_at")
 
 FIELDS = ["last", "first", "position", "years_filed", "role_class",
-          "match_confidence", "voter_state_file_id", "voter_external_id",
+          "match_confidence", "voter_state_file_id", "voter_external_id", "voter_previous_last_names",
           "voter_birthdate", "voter_city", "voter_zip",
           "voter_county", "voter_district", "voter_precinct", "voter_registered",
           "enrichment_status", "web_verdict",
@@ -84,6 +84,7 @@ def merge(people, screened, matches):
             "match_confidence": m.get("confidence", ""),
             "voter_state_file_id": rec.get("state_file_id", ""),
             "voter_external_id": rec.get("external_id", ""),
+            "voter_previous_last_names": " | ".join(rec.get("previous_last_names") or []),
             "voter_birthdate": rec.get("birthdate", ""),
             "voter_city": rec.get("city", ""),
             "voter_zip": rec.get("zip", ""),
