@@ -166,8 +166,16 @@ def build_profile(person, extra_terms=None, do_web=True, delay=1.2, depth="stand
             f"not absent. Retry later or set a real FEC_API_KEY.")
     if person.get("previous_last_names"):
         profile["caveats"].append(
-            "Earlier last name(s) come from archived copies of the voter file: the same voter id "
-            "under another last name. FEC and the web and social searches also ran under them.")
+            "Earlier last name(s) come from archived copies of the voter file (the same voter id "
+            "under another last name) or from the uploaded list. FEC and the web and social "
+            "searches also ran under them.")
+    vm = person.get("voter_match") or {}
+    if vm.get("how") and vm["how"] not in ("id", "unique", "disambiguated"):
+        profile["caveats"].append(
+            f"Not matched to the voter file ({vm.get('detail')}): this profile rests on the name and "
+            "place in the upload alone.")
+    elif vm.get("how") and not vm.get("confirmed"):
+        profile["caveats"].append(f"Voter-file match unconfirmed: {vm.get('detail')}.")
     if any(v.get("results") for v in profile["web"].values() if isinstance(v, dict)):
         profile["caveats"].append(
             "Web and social-media hits are matched on name and place, not identity. "

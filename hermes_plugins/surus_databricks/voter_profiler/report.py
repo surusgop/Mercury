@@ -62,8 +62,25 @@ def previous_names_line(p):
     out = []
     for x in p.get("previous_names") or [{"last_name": n} for n in p.get("previous_last_names") or []]:
         span = " to ".join(d for d in (x.get("first_seen"), x.get("last_seen")) if d)
-        out.append(f"{x['last_name']}" + (f" (in the voter file {span})" if span else ""))
+        where = (f" (in the voter file {span})" if span
+                 else " (from the uploaded list)" if x.get("source") == "upload" else "")
+        out.append(f"{x['last_name']}{where}")
     return "; ".join(out)
+
+
+def voter_match_label(p):
+    """'by id, confirmed' / 'by name (unique), unconfirmed' / 'not matched (ambiguous)'."""
+    m = p.get("voter_match") or {}
+    how = m.get("how")
+    if not how:
+        return ""
+    if how == "id":
+        base = "by id"
+    elif how in ("unique", "disambiguated"):
+        base = f"by name ({how})"
+    else:
+        return "not matched" + (f" ({how.replace('_', ' ')})" if how != "not matched" else "")
+    return f"{base}, {'confirmed' if m.get('confirmed') else 'unconfirmed'}"
 
 
 def _place_words(person):
@@ -130,7 +147,8 @@ def summary_row(profile):
     return {
         "state_file_id": p.get("state_file_id", ""), "external_id": p.get("external_id") or p.get("voter_id", ""),
         "name": p.get("full_name"), "age": p.get("age", ""), "city": p.get("city"), "county": p.get("county", ""),
-        "state": p.get("state"), "previous_last_names": " | ".join(p.get("previous_last_names") or []),
+        "state": p.get("state"), "voter_match": voter_match_label(p),
+        "previous_last_names": " | ".join(p.get("previous_last_names") or []),
         "registered_party": p.get("registered_party"),
         "co_residents": len((profile.get("household") or {}).get("co_residents") or []),
         "wikidata": (rec.get("entity") or {}).get("qid", "") if rec.get("status") == "matched" else "",
@@ -161,6 +179,8 @@ def render(profile) -> str:
             f"**Age:** {p['age']}" if p.get("age") else None,
             f"**Gender:** {p['gender']}" if p.get("gender") else None]
     L.append(" · ".join(m for m in meta if m) + "\n")
+    if p.get("voter_match"):
+        L.append(f"**Voter-file match:** {voter_match_label(p)} — {p['voter_match'].get('detail', '')}\n")
     if p.get("previous_last_names"):
         L.append(f"**Earlier last name:** {previous_names_line(p)}\n")
 

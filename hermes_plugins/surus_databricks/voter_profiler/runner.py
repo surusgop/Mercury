@@ -161,8 +161,8 @@ def estimate(kind, path, options):
         tavily_calls = n * ((1 if options.get("tavily") else 0) + (1 if options.get("ballotpedia") else 0)
                             + (2 if options.get("partisan_deep") else 0))
         return n, round(n * 1.2), tavily_calls
-    try:  # an L2 export (one voter can span many lines in the vertical layout)
-        n = sum(1 for p in _by_path("parsers").parse_file(path) if p.get("full_name"))
+    try:  # one per row (an L2 export in the vertical layout is one voter over many lines)
+        n = sum(1 for _ in _by_path("parsers").parse_file(path))
     except Exception:
         n = 0
     if not n:  # a list of voter ids: one per row

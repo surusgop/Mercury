@@ -1,7 +1,7 @@
 """Parse L2-style voter file exports into a normalized person dict.
 
 Handles two layouts:
-  * vertical  (field,value per line -- as in the sample LALIL471262571.csv)
+  * vertical  (field,value per line -- L2's single-voter export)
   * wide      (header row, one voter per line)
 """
 import csv
@@ -42,7 +42,7 @@ def normalize(record: dict) -> dict:
 
 def parse_file(path: str):
     """Yield normalized person dicts from an L2 CSV export."""
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
         rows = list(csv.reader(f))
 
     # Detect vertical layout: a run of rows whose FIRST column is blank and whose

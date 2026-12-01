@@ -111,7 +111,7 @@ def _first_match(a, b):
     return a == b or a.startswith(b) or b.startswith(a)
 
 
-def match_person(first, last, position, index, dob_year=None):
+def match_person(first, last, position, index, dob_year=None, city=None):
     """Return {confidence, record, reason, candidates}."""
     given, middle_initial = split_first(first)
     cands = [r for r in index.get(surname_key(last), []) if _first_match(given, r.get("first_name"))]
@@ -175,6 +175,13 @@ def match_person(first, last, position, index, dob_year=None):
             cands = by_year
             reasons.append(f"birth year {dob_year}")
 
+    # 3) the city the list gives
+    if city and len(cands) > 1:
+        by_city = [r for r in cands if norm(r.get("city")) == norm(city)]
+        if by_city and len(by_city) < len(cands):
+            cands = by_city
+            reasons.append(f"city {city}")
+
     if len(cands) == 1:
         return {"confidence": "disambiguated", "record": cands[0],
                 "reason": "narrowed to 1 by " + ", ".join(reasons), **detail}
@@ -194,6 +201,6 @@ def enrich(people, dob_years=None, rows=None):
         key = f"{p.get('first','')} {p.get('last','')}".strip()
         dob = (dob_years or {}).get(key)
         out[key] = match_person(p.get("first", ""), p.get("last", ""),
-                                p.get("position", ""), idx, dob_year=dob)
+                                p.get("position", ""), idx, dob_year=dob, city=p.get("city"))
     out["_meta"] = {"voter_rows_pulled": len(rows)}
     return out

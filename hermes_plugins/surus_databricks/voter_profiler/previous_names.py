@@ -105,36 +105,51 @@ WHERE seen.last_key <> cur.last_key
 
 
 def _quote(values):
-    clean = [re.sub(r"[^A-Za-z0-9_-]", "", str(v)) for v in values]
+    clean = [re.sub(r"[^A-Za-z0-9_-]", "", str(v)) for v in values if v]
     return ", ".join(f"'{v}'" for v in dict.fromkeys(clean) if v)
 
 
-def lookup(external_ids, query=None):
-    """{external_id: [{"last_name", "first_seen", "last_seen"}, ...]}, newest first,
-    for real name changes (spelling corrections left out)."""
-    ids = _quote(external_ids)
-    if not ids:
+def lookup(external_ids, query=None, state_file_ids=()):
+    """{voter id: [{"last_name", "first_seen", "last_seen"}, ...]}, newest first, for real
+    name changes (spelling corrections left out). Keyed by the external id and the state
+    file id of each row, so either id finds the voter. Only the same voter id counts: a
+    different voter at the same address is never taken for a name change."""
+    ext, sfid = _quote(external_ids), _quote(state_file_ids)
+    if not (ext or sfid):
         return {}
     if query is None:
         import cluster
         query = cluster.query
-    rows = query(f"SELECT external_id, previous_last_name, first_seen, last_seen FROM {TABLE} "
-                 f"WHERE change_kind = 'name change' AND external_id IN ({ids})")
+    conds = ([f"external_id IN ({ext})"] if ext else []) + ([f"state_file_id IN ({sfid})"] if sfid else [])
+    where = conds[0] if len(conds) == 1 else "(" + " OR ".join(conds) + ")"
+    rows = query(f"SELECT external_id, state_file_id, previous_last_name, first_seen, last_seen FROM {TABLE} "
+                 f"WHERE change_kind = 'name change' AND {where}")
     out = {}
     for r in sorted(rows, key=lambda r: str(r.get("last_seen") or ""), reverse=True):
-        out.setdefault(r["external_id"], []).append({
-            "last_name": r["previous_last_name"], "first_seen": str(r.get("first_seen") or "")[:10],
-            "last_seen": str(r.get("last_seen") or "")[:10]})
+        item = {"last_name": r["previous_last_name"], "first_seen": str(r.get("first_seen") or "")[:10],
+                "last_seen": str(r.get("last_seen") or "")[:10]}
+        for key in dict.fromkeys(k for k in (r.get("external_id"), r.get("state_file_id")) if k):
+            out.setdefault(key, []).append(item)
     return out
 
 
 def attach(people, query=None):
     """Put each voter's earlier last names on the person dict (previous_names and
-    previous_last_names). Returns how many people have one."""
-    found = lookup([p.get("external_id") or p.get("voter_id") for p in people], query)
+    previous_last_names), by the voter's external id, or its state file id when that is
+    the only id known. Names the upload already gave (source "upload") are kept after
+    the voter file's. Returns how many people have one."""
+    ext = [p.get("external_id") or p.get("voter_id") for p in people]
+    sfid = [p.get("state_file_id") for p in people if not (p.get("external_id") or p.get("voter_id"))]
+    found = lookup(ext, query, sfid)
     n = 0
     for p in people:
-        names = found.get(p.get("external_id") or p.get("voter_id")) or []
+        names = list(found.get(p.get("external_id") or p.get("voter_id") or "")
+                     or found.get(p.get("state_file_id") or "") or [])
+        known = {str(x["last_name"]).upper() for x in names}
+        for x in p.get("previous_names") or []:
+            if x.get("source") == "upload" and str(x["last_name"]).upper() not in known:
+                names.append(x)
+                known.add(str(x["last_name"]).upper())
         p["previous_names"] = names
         p["previous_last_names"] = [x["last_name"] for x in names]
         n += bool(names)
