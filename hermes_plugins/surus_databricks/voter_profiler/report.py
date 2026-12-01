@@ -51,7 +51,19 @@ SECTION = {"identity": "Web", "news": "Google News", "video": "YouTube",
 
 
 def _section(label):
+    if "_prev_" in label:  # a search under an earlier last name
+        base, prev = label.split("_prev_", 1)
+        return f"{_section(base)}, as {prev.title()}"
     return SECTION.get(label) or (f'Search: "{label[5:]}"' if label.startswith("term_") else label)
+
+
+def previous_names_line(p):
+    """'SMITH (in the voter file 2024-09-23 to 2025-03-10)' for each earlier last name."""
+    out = []
+    for x in p.get("previous_names") or [{"last_name": n} for n in p.get("previous_last_names") or []]:
+        span = " to ".join(d for d in (x.get("first_seen"), x.get("last_seen")) if d)
+        out.append(f"{x['last_name']}" + (f" (in the voter file {span})" if span else ""))
+    return "; ".join(out)
 
 
 def _place_words(person):
@@ -84,9 +96,10 @@ def hit_kind(label, result, profile):
             h = h.replace("https://", "").replace("http://", "").strip("/")
             if len(h) > 3 and h in url:
                 return "own-official"
-    first, last = (p.get("first_name") or "").lower(), (p.get("last_name") or "").lower()
-    named = (bool(last) and _has(text, last) and (not first or _has(text, first))) or any(
-        len(tok) > 5 and tok in url for tok in _name_tokens(p["full_name"]))
+    first = (p.get("first_name") or "").lower()
+    lasts = [x.lower() for x in [p.get("last_name") or "", *(p.get("previous_last_names") or [])] if x]
+    named = any(_has(text, last) and (not first or _has(text, first)) for last in lasts) or any(
+        len(tok) > 5 and tok in url for last in lasts for tok in _name_tokens(f"{first} {last}"))
     if not named:
         return "mention"
     placed = any(_has(text, w) or (not w.isdigit() and w.replace(" ", "") in url) for w in _place_words(p))
@@ -117,7 +130,8 @@ def summary_row(profile):
     return {
         "state_file_id": p.get("state_file_id", ""), "external_id": p.get("external_id") or p.get("voter_id", ""),
         "name": p.get("full_name"), "age": p.get("age", ""), "city": p.get("city"), "county": p.get("county", ""),
-        "state": p.get("state"), "registered_party": p.get("registered_party"),
+        "state": p.get("state"), "previous_last_names": " | ".join(p.get("previous_last_names") or []),
+        "registered_party": p.get("registered_party"),
         "co_residents": len((profile.get("household") or {}).get("co_residents") or []),
         "wikidata": (rec.get("entity") or {}).get("qid", "") if rec.get("status") == "matched" else "",
         "fec_dem": fec.get("dem_total", 0), "fec_rep": fec.get("rep_total", 0),
@@ -147,6 +161,8 @@ def render(profile) -> str:
             f"**Age:** {p['age']}" if p.get("age") else None,
             f"**Gender:** {p['gender']}" if p.get("gender") else None]
     L.append(" · ".join(m for m in meta if m) + "\n")
+    if p.get("previous_last_names"):
+        L.append(f"**Earlier last name:** {previous_names_line(p)}\n")
 
     if rec.get("status") == "matched":
         ent = rec["entity"]

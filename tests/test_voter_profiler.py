@@ -30,6 +30,7 @@ import job as jobmod  # noqa: E402
 import jurisdiction  # noqa: E402
 import match  # noqa: E402
 import merge_final  # noqa: E402
+import previous_names  # noqa: E402
 import queryplan  # noqa: E402
 import records  # noqa: E402
 import screening  # noqa: E402
@@ -129,6 +130,42 @@ class RosterTests(unittest.TestCase):
                              [("Ann", "Lee", "Evanston"), ("Bo", "Ray", "")])
 
 
+class PreviousNamesTests(unittest.TestCase):
+    SNAPSHOTS = [
+        {"table_catalog": "illinois", "table_schema": "archive", "table_name": "l2_vc_bronze_2024a", "created": "2024-09-23"},
+        {"table_catalog": "michigan", "table_schema": "archive", "table_name": "l2_vc_bronze_2026a", "created": "2026-02-02"},
+        {"table_catalog": "illinois", "table_schema": "archive", "table_name": "l2_vc_bronze_2024a_backup", "created": "2024-09-24"},
+        {"table_catalog": "dev", "table_schema": "archive", "table_name": "l2_vc_bronze_2025a", "created": "2025-01-01"},
+    ]
+
+    def test_the_build_statement_unions_every_state_snapshot(self):
+        sql = previous_names.build_sql(self.SNAPSHOTS)
+        self.assertTrue(sql.startswith("CREATE OR REPLACE TABLE universal.deltatables.vcs_previous_names"))
+        self.assertEqual(sql.count("UNION ALL"), 1)  # the backup copy and the dev catalog are left out
+        self.assertIn("SELECT 'IL' AS state, '2024a' AS snapshot, DATE'2024-09-23' AS snapshot_date", sql)
+        self.assertIn("FROM michigan.archive.l2_vc_bronze_2026a", sql)
+        self.assertIn("FROM universal.deltatables.vcs_gold", sql)
+        for guard in ("seen.last_key <> cur.last_key", "array_contains(seen.first_keys, cur.first_key)",
+                      "abs(seen.birth_year - cur.birth_year) <= 1", "THEN 'spelling' ELSE 'name change'"):
+            self.assertIn(guard, sql)
+        self.assertIn("l2\\_vc\\_bronze\\_%", previous_names.discover_sql())
+        with self.assertRaises(ValueError):
+            previous_names.build_sql([{**self.SNAPSHOTS[0], "table_name": "x; DROP TABLE y"}])
+        with self.assertRaises(ValueError):
+            previous_names.build_sql([])
+
+    def test_lookup_returns_real_changes_newest_first_and_quotes_ids_safely(self):
+        seen = []
+        rows = [{"external_id": "LALIL1", "previous_last_name": "SMITH", "first_seen": "2024-09-23", "last_seen": "2024-12-18"},
+                {"external_id": "LALIL1", "previous_last_name": "JONES", "first_seen": "2025-03-10", "last_seen": "2026-05-20"}]
+        got = previous_names.lookup(["LALIL1", "LALIL1", "x'); DROP TABLE t; --"],
+                                    query=lambda sql: (seen.append(sql), rows)[1])
+        self.assertIn("change_kind = 'name change'", seen[0])
+        self.assertIn("IN ('LALIL1', 'xDROPTABLEt--')", seen[0])
+        self.assertEqual([x["last_name"] for x in got["LALIL1"]], ["JONES", "SMITH"])
+        self.assertEqual(previous_names.lookup([], query=lambda sql: 1 / 0), {})
+
+
 class ProfilePlanTests(unittest.TestCase):
     PERSON = {"full_name": "Ann Lee", "city": "Evanston", "state": "IL"}
 
@@ -141,6 +178,13 @@ class ProfilePlanTests(unittest.TestCase):
         deep = dict(queryplan.profile_plan(self.PERSON, None, "deep"))
         for platform in ("facebook", "instagram", "x_twitter", "tiktok", "linkedin", "nextdoor"):
             self.assertIn(f"platform_{platform}", deep)
+        married = {**self.PERSON, "first_name": "Ann", "previous_last_names": ["Smith"]}
+        for depth in ("quick", "standard", "deep"):
+            extra = queryplan.estimate_cost(queryplan.profile_plan(married, None, depth)) - queryplan.per_person_cost(depth)
+            self.assertEqual(extra, queryplan.previous_name_cost(depth), depth)
+        prev = dict(queryplan.profile_plan(married, None, "standard"))
+        self.assertEqual(prev["identity_prev_Smith"]["q"], '"Ann Smith" "Evanston" IL')
+        self.assertIn('"Ann Smith" Evanston (site:facebook.com', prev["platform_social_prev_Smith"]["q"])
         plan = queryplan.profile_plan(self.PERSON, ["obituary", "church"], "quick")
         self.assertEqual(queryplan.estimate_cost(plan), 5)
         self.assertEqual(dict(plan)["term_obituary"]["q"], '"Ann Lee" "Evanston" IL obituary')
@@ -207,8 +251,17 @@ class JobTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.queries = []
 
-    def fake_cluster(self, rows_for):
+    def fake_cluster(self, rows_for, previous=()):
+        """rows_for answers voter-file queries; `previous` answers the earlier-names table
+        (rows, or an exception to raise as if the table were missing)."""
+        self.prev_queries = []
+
         def query(sql):
+            if previous_names.TABLE in sql:
+                self.prev_queries.append(sql)
+                if isinstance(previous, Exception):
+                    raise previous
+                return list(previous)
             self.queries.append(sql)
             return rows_for(sql)
         cluster._query_override = query
@@ -250,6 +303,16 @@ class JobTests(unittest.TestCase):
         (job_dir / "job.json").write_text(json.dumps(spec), encoding="utf-8")
         jobmod.main(job_dir)
         self.assertTrue(all("Bo" in q for q in self.calls[before:]) and len(self.calls) > before)
+
+    def test_screening_matches_list_earlier_last_names(self):
+        self.fake_cluster(lambda sql: [voter("ANN", "LEE", "SF1", "LALIL1"), voter("BO", "RAY", "SF3", "LALIL3")],
+                          previous=[{"external_id": "LALIL1", "previous_last_name": "SMITH",
+                                     "first_seen": "2024-09-23", "last_seen": "2025-03-10"}])
+        job_dir = self.make_job("screen", ROSTER)
+        self.assertEqual(jobmod.main(job_dir), 0)
+        self.assertIn("IN ('LALIL1', 'LALIL3')", self.prev_queries[0])
+        rows = list(csv.DictReader(open(job_dir / "out" / "people_screened.csv", encoding="utf-8")))
+        self.assertEqual([(r["first"], r["voter_previous_last_names"]) for r in rows], [("Ann", "SMITH"), ("Bo M.", "")])
 
     def test_a_failed_voter_match_still_delivers_the_web_results(self):
         def broken(sql):
@@ -350,6 +413,42 @@ class JobTests(unittest.TestCase):
         self.assertEqual(sorted(names), ["LALIL1.json", "LALIL1.md"])
         status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
         self.assertEqual((status["result"]["depth"], status["result"]["searches"]), ("standard", 4))
+
+    def test_dossiers_search_under_an_earlier_last_name_too(self):
+        self.fake_cluster(lambda sql: [voter("ANN", "LEE", "SF1", "LALIL1")],
+                          previous=[{"external_id": "LALIL1", "previous_last_name": "SMITH",
+                                     "first_seen": "2024-09-23", "last_seen": "2025-03-10"}])
+        self.fake_profile_sources()
+
+        def google(q, pages=1, **_):
+            self.calls.append(q)
+            if '"ANN SMITH" CHICAGO (site:facebook.com' in q:
+                return {"results": [{"url": "https://www.facebook.com/ann.smith.77", "title": "Ann Smith - Chicago",
+                                     "snippet": "Ann Smith lives in Chicago, Illinois."}]}
+            return {"results": []}
+        with patch.object(serpapi, "google", google):
+            job_dir = self.make_job("dossier", "first,last,voter_state_file_id\nAnn,Lee,SF1\n")
+            self.assertEqual(jobmod.main(job_dir), 0)
+        self.assertIn('"ANN SMITH" "CHICAGO" IL', self.calls)  # web under the earlier name
+        self.assertEqual(len(self.calls), 5)  # identity, social, LinkedIn + identity and social as Smith
+        out = job_dir / "out"
+        (row,) = list(csv.DictReader(open(out / "people_dossier_summary.csv", encoding="utf-8")))
+        self.assertEqual((row["previous_last_names"], row["likely_theirs"]), ("SMITH", "2"))
+        self.assertIn("https://www.facebook.com/ann.smith.77", row["social_profiles"])
+        dossier = (out / "dossiers" / "LALIL1.md").read_text(encoding="utf-8")
+        self.assertIn("**Earlier last name:** SMITH (in the voter file 2024-09-23 to 2025-03-10)", dossier)
+        self.assertIn("**Social media (Facebook, Instagram, X, TikTok, Nextdoor), as Smith**", dossier)
+        self.assertIn("[~ likely theirs] [Ann Smith - Chicago]", dossier)
+
+    def test_dossiers_still_deliver_when_the_earlier_names_table_is_missing(self):
+        self.fake_cluster(lambda sql: [voter("ANN", "LEE", "SF1", "LALIL1")],
+                          previous=RuntimeError("TABLE_OR_VIEW_NOT_FOUND vcs_previous_names"))
+        self.fake_profile_sources()
+        job_dir = self.make_job("dossier", "first,last,voter_state_file_id\nAnn,Lee,SF1\n")
+        self.assertEqual(jobmod.main(job_dir), 0)
+        status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
+        self.assertIn("earlier last names not looked up: TABLE_OR_VIEW_NOT_FOUND", status["result"]["warning"])
+        self.assertEqual(len(self.calls), 3)  # no searches under earlier names
 
     def test_dossiers_from_an_l2_export_get_their_state_file_ids(self):
         self.fake_cluster(lambda sql: [{"external_id": "LALIL7", "state_file_id": "SF7"}])
