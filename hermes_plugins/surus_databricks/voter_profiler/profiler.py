@@ -27,6 +27,7 @@ import serpapi
 import queryplan
 import records
 import report
+import webhits
 
 
 def load_env():
@@ -39,28 +40,42 @@ def load_env():
                 os.environ.setdefault(k.strip(), v.strip())
 
 
-def run_plan(plan, delay=1.2):
+def _search(eng, q, pages=1):
+    try:
+        if eng == "google":
+            return serpapi.google(q, pages=pages)
+        if eng == "google_news":
+            return serpapi.google_news(q, pages=pages)
+        if eng == "google_scholar":
+            return serpapi.google_scholar(q)
+        if eng == "youtube":
+            return serpapi.youtube(q)
+        if eng == "google_images":
+            return serpapi.images(q)
+        return {"error": f"unknown engine {eng}"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def run_plan(plan, delay=1.2, profile=None):
+    """Run each search. A search with a `fallback` (the same one without the voter's place)
+    runs again that way when nothing it found names the voter (see queryplan.py)."""
     out = {}
     for label, spec in plan:
-        eng = spec["engine"]
-        q = spec.get("q")
-        try:
-            if eng == "google":
-                res = serpapi.google(q, pages=spec.get("pages", 1))
-            elif eng == "google_news":
-                res = serpapi.google_news(q, pages=spec.get("pages", 1))
-            elif eng == "google_scholar":
-                res = serpapi.google_scholar(q)
-            elif eng == "youtube":
-                res = serpapi.youtube(q)
-            elif eng == "google_images":
-                res = serpapi.images(q)
+        res = dict(_search(spec["engine"], spec.get("q"), spec.get("pages", 1)))
+        res["query"] = spec.get("q")
+        if (spec.get("fallback") and profile is not None and not res.get("error")
+                and not webhits.names_them(profile, res.get("results"))):
+            time.sleep(delay)
+            again = _search(spec["engine"], spec["fallback"])
+            res["fallback"] = spec["fallback"]
+            if again.get("error"):
+                res["note"] = f"the search without the place failed: {again['error']}"
             else:
-                res = {"error": f"unknown engine {eng}"}
-            out[label] = res
-        except Exception as e:
-            out[label] = {"error": str(e)}
-        print(f"    {label:22s} {len(res.get('results', []))} results")
+                res["results"] = (res.get("results") or []) + (again.get("results") or [])
+        out[label] = res
+        print(f"    {label:22s} {len(res.get('results') or [])} results"
+              + (" (and without the place)" if res.get("fallback") else ""))
         time.sleep(delay)
     return out
 
@@ -145,9 +160,9 @@ def build_profile(person, extra_terms=None, do_web=True, delay=1.2, depth="stand
     if do_web:
         plan = queryplan.profile_plan(person, extra_terms, depth)
         print(f"  web search ({len(plan)} queries, est {queryplan.estimate_cost(plan)} credits)...")
-        profile["web"] = run_plan(plan, delay=delay)
+        profile["web"] = webhits.organize(plan, run_plan(plan, delay=delay, profile=profile), profile)
     else:
-        profile["web"] = {}
+        profile["web"] = webhits.organize([], {}, profile)
 
     profile["partisanship"] = score.score_person(person, profile["fec"])
 
@@ -176,13 +191,24 @@ def build_profile(person, extra_terms=None, do_web=True, delay=1.2, depth="stand
             "place in the upload alone.")
     elif vm.get("how") and not vm.get("confirmed"):
         profile["caveats"].append(f"Voter-file match unconfirmed: {vm.get('detail')}.")
-    if any(v.get("results") for v in profile["web"].values() if isinstance(v, dict)):
+    if webhits.all_hits(profile["web"]):
         profile["caveats"].append(
-            "Web and social-media hits are matched on name and place, not identity. "
-            "'~ likely theirs' = their name and their city or county appear; "
-            "'? same name' = the name appears but not their place, so it may be a namesake. "
+            "Web and social-media hits are matched on name and place, not identity. People-search "
+            "sites and pages that don't name them (first and last name) are left out. "
+            "'likely theirs' = their name and their city, county or ZIP appear; "
+            "'same name' = the name appears but not their place, so it may be a namesake. "
             "Confirm before relying on any hit, especially for a common name.")
+    if any(h.get("warning") for h in webhits.all_hits(profile["web"])):
+        profile["caveats"].append(
+            "Someone else at this address has the same first name and one of the voter's last names "
+            "(often a parent): pages under that name are marked, since they may be about that person.")
     return profile
+
+
+def searches_run(profile, planned):
+    """SerpApi searches a profile cost: the plan plus any no-place retries."""
+    web = profile.get("web") or {}
+    return planned + sum(1 for s in web.get("searches") or [] if s.get("fallback"))
 
 
 def main():
@@ -224,7 +250,7 @@ def main():
 
         profile = build_profile(person, extra_terms=args.extra_terms, do_web=do_web, delay=args.delay,
                                 depth=args.depth, all_records=all_records)
-        spent += est
+        spent += searches_run(profile, est)
 
         vid = person["voter_id"] or f"record-{i}"
         with open(os.path.join(args.out, f"{vid}.json"), "w", encoding="utf-8") as f:

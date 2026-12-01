@@ -68,10 +68,12 @@ fec.py         FEC individual contributions (retry/backoff)
 gdelt.py       GDELT deep footprint + cache/throttle
 serpapi.py     SerpApi multi-engine client, cache, budget
 queryplan.py   per-mode query plans + credit estimate
+webhits.py     keeps only hits about the voter (no people-search sites, no
+               other people), grouped by platform, news and other pages
 records.py     Wikidata/Wikipedia structured facts
 score.py       partisanship scoring
 report.py      markdown dossier renderer
-household.py   address-level household linkage (private mode)
+household.py   address-level household linkage, labelled by generation
 screening.py   name-only list screening: verdicts + evidence
 screen.py      CLI for screening a roster (budgeted)
 report_screen.py  coverage report from screening output

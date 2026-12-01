@@ -235,10 +235,13 @@ def start(session_id, args):
         lines.append("FEC_API_KEY is not set, so donation history is not used.")
     if kind == "dossier":
         lines.append(f"Each voter gets the full profile at {options['depth']} depth: voter file and household, "
-                     "FEC, news, web and social media. Web and social hits are tagged 'likely theirs' (their "
-                     "name and their city or county) or 'same name' (could be a namesake). A voter with an "
-                     "earlier last name in the archived voter files (a maiden name, say) is also searched under "
-                     f"it: {_by_path('queryplan').previous_name_cost(options['depth'])} more searches per earlier name.")
+                     "FEC, news, web and social media. People-search sites and pages that don't name the voter "
+                     "are left out; social media is grouped by platform. Hits are tagged 'likely theirs' (their "
+                     "name and their city, county or ZIP) or 'same name' (could be a namesake). A web or social "
+                     "search that finds nothing about them with their city is run once more without it (one more "
+                     "search each time). A voter with an earlier last name in the archived voter files (a maiden "
+                     "name, say) is also searched under it: "
+                     f"{_by_path('queryplan').previous_name_cost(options['depth'])} more searches per earlier name.")
     pace = "roughly 3 seconds per name" if kind == "screen" else "roughly 10 to 30 seconds per voter"
     lines.append(f"It runs in the background ({pace}). Check progress with voter_profiler_status; "
                  "the results appear under 'Files from this chat' when it finishes.")

@@ -64,12 +64,14 @@ def households(records):
     return groups
 
 
-def co_residents(person, records, max_age_gap=25):
-    """Records at the same address, annotated for a human reader.
+def co_residents(person, records, generation_gap=16):
+    """Records at the same address, annotated for a human reader by age alone:
 
-    "probable_spouse" is deliberately conservative: same address, age gap within
-    max_age_gap, and the record is plausibly an adult partner (both 18+).
-    Anything else at the address is returned as a plain co-resident.
+      same_generation     both adults, under `generation_gap` years apart (a partner,
+                          sibling or roommate -- the file can't tell which)
+      older_generation    at least `generation_gap` years older (a parent, say)
+      younger_generation  at least `generation_gap` years younger (a child, say)
+      co_resident         an age is missing, or a minor within the gap
     """
     addr = normalize_address(person.get("address"))
     if not addr:
@@ -93,10 +95,14 @@ def co_residents(person, records, max_age_gap=25):
 
         same_surname = surname_key(r.get("last_name")) == surname_key(person.get("last_name"))
         gap = abs(p_age - r_age) if (p_age and r_age) else None
-        probable_spouse = bool(
-            gap is not None and gap <= max_age_gap and p_age >= 18 and r_age >= 18
-            and not same_surname
-        )
+        if gap is None:
+            classification = "co_resident"
+        elif gap >= generation_gap:
+            classification = "older_generation" if r_age > p_age else "younger_generation"
+        elif p_age >= 18 and r_age >= 18:
+            classification = "same_generation"
+        else:
+            classification = "co_resident"
         out.append({
             "voter_id": r.get("voter_id"),
             "name": r.get("full_name"),
@@ -107,10 +113,10 @@ def co_residents(person, records, max_age_gap=25):
             "registered": r.get("reg_date"),
             "same_surname": same_surname,
             "age_gap": gap,
-            "classification": "possible_partner" if probable_spouse else "co_resident",
+            "classification": classification,
         })
 
-    out.sort(key=lambda x: (x["classification"] != "possible_partner", x["age_gap"] or 99))
+    out.sort(key=lambda x: (x["classification"] != "same_generation", x["age_gap"] or 99))
     return {"address_key": addr, "count": len(out), "matches": out}
 
 

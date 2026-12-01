@@ -17,10 +17,7 @@ Verdicts
 import re
 
 import jurisdiction  # Mercury: the place comes from the run, not Milwaukee constants
-
-BROKER_HINTS = ("whitepages", "411.com", "spokeo", "truepeoplesearch", "fastpeoplesearch",
-                "radaris", "intelius", "beenverified", "mylife", "zabasearch",
-                "cyberbackgroundchecks", "usphonebook", "thatsthem", "nuwber")
+import webhits  # the people-search sites, shared with dossiers
 
 OFFICIAL_ROLE_WORDS = ("board", "commission", "commissioner", "committee", "council",
                        "trustee", "supervisor", "member", "chair", "director", "authority")
@@ -81,7 +78,7 @@ def _mentions_name(text, first, last):
 
 def _classify(url, title, snippet):
     u = url.lower()
-    if any(b in u for b in BROKER_HINTS):
+    if webhits.is_people_search(url):
         return "broker"
     if any(g in u for g in jurisdiction.gov_hints()):
         return "gov"
@@ -222,10 +219,7 @@ def tavily_verify(first, last, position, place=None):
     return {"verdict": verdict, "evidence": ev, "texts": texts, "error": None}
 
 
-DIRECTORY_JUNK = ["whitepages.com", "411.com", "spokeo.com", "truepeoplesearch.com",
-                  "fastpeoplesearch.com", "radaris.com", "intelius.com", "beenverified.com",
-                  "mylife.com", "zabasearch.com", "usphonebook.com", "thatsthem.com",
-                  "nuwber.com", "smartbackgroundchecks.com", "peoplefinders.com"]
+DIRECTORY_JUNK = list(webhits.PEOPLE_SEARCH)
 
 
 def tavily_partisan(first, last, position, extra_budget=True):

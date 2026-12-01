@@ -26,6 +26,10 @@ for path in (str(ROOT), str(VP), str(Path(__file__).parent)):
 
 import cluster  # noqa: E402  (the profiler's modules import each other by plain name)
 import gdelt  # noqa: E402
+import webhits  # noqa: E402
+import report  # noqa: E402
+import profiler  # noqa: E402
+import household  # noqa: E402
 import job as jobmod  # noqa: E402
 import jurisdiction  # noqa: E402
 import match  # noqa: E402
@@ -216,16 +220,225 @@ class ProfilePlanTests(unittest.TestCase):
             extra = queryplan.estimate_cost(queryplan.profile_plan(married, None, depth)) - queryplan.per_person_cost(depth)
             self.assertEqual(extra, queryplan.previous_name_cost(depth), depth)
         prev = dict(queryplan.profile_plan(married, None, "standard"))
-        self.assertEqual(prev["identity_prev_Smith"]["q"], '"Ann Smith" "Evanston" IL')
+        x = queryplan.EXCLUDE
+        self.assertEqual(prev["identity_prev_Smith"]["q"], f'"Ann Smith" "Evanston" IL {x}')
         self.assertIn('"Ann Smith" Evanston (site:facebook.com', prev["platform_social_prev_Smith"]["q"])
         plan = queryplan.profile_plan(self.PERSON, ["obituary", "church"], "quick")
         self.assertEqual(queryplan.estimate_cost(plan), 5)
-        self.assertEqual(dict(plan)["term_obituary"]["q"], '"Ann Lee" "Evanston" IL obituary')
+        self.assertEqual(dict(plan)["term_obituary"]["q"], f'"Ann Lee" "Evanston" IL obituary {x}')
         county_only = {"full_name": "Ann Lee", "first_name": "Ann", "county": "COOK", "state": "IL",
                        "previous_last_names": ["Smith"]}
         plan = dict(queryplan.profile_plan(county_only, None, "quick"))
-        self.assertEqual(plan["identity"]["q"], '"Ann Lee" "COOK County" IL')  # no city: the county
-        self.assertEqual(plan["identity_prev_Smith"]["q"], '"Ann Smith" "COOK County" IL')
+        self.assertEqual(plan["identity"]["q"], f'"Ann Lee" "COOK County" IL {x}')  # no city: the county
+        self.assertEqual(plan["identity_prev_Smith"]["q"], f'"Ann Smith" "COOK County" IL {x}')
+
+    def test_place_bound_searches_carry_a_retry_without_the_place(self):
+        x = queryplan.EXCLUDE
+        plan = dict(queryplan.profile_plan({**self.PERSON, "first_name": "Ann", "previous_last_names": ["Smith"]},
+                                           ["obituary"], "standard"))
+        self.assertEqual(plan["identity"]["fallback"], f'"Ann Lee" {x}')
+        self.assertEqual(plan["platform_social"]["fallback"], queryplan.SOCIAL.format(name="Ann Lee", city="")
+                         .replace("  ", " "))
+        self.assertEqual(plan["platform_linkedin"]["fallback"], 'site:linkedin.com/in "Ann Lee"')
+        self.assertEqual(plan["identity_prev_Smith"]["fallback"], f'"Ann Smith" {x}')
+        for label in ("news", "term_obituary"):  # news and extra terms keep the place, with no retry
+            self.assertNotIn("fallback", plan[label])
+        no_place = dict(queryplan.profile_plan({"full_name": "Ann Lee", "state": "IL"}, None, "standard"))
+        self.assertFalse(any("fallback" in spec for spec in no_place.values()))
+        self.assertTrue(set(queryplan.EXCLUDED_SITES) <= set(webhits.PEOPLE_SEARCH))
+        self.assertNotIn("-site:", plan["platform_social"]["q"])  # site: searches need no exclusions
+
+
+NORA = {"first_name": "Nora", "last_name": "Quill", "full_name": "Nora Quill", "city": "PALATINE", "county": "COOK",
+        "zip": "60067", "state": "IL", "birth_year": "1997", "age": "29", "previous_last_names": ["BRANDT"]}
+
+
+def organize(results, person=NORA, household=None, label="identity", engine="google", records_=None):
+    profile = {"person": person, "household": household or {}, "records": records_ or {}}
+    return webhits.organize([(label, {"engine": engine, "q": "q"})], {label: {"results": results}}, profile)
+
+
+def page(title, snippet="", url=None, date=None):
+    return {"title": title, "snippet": snippet, "url": url or f"https://example.org/{abs(hash(title))}",
+            "date": date}
+
+
+class WebHitsTests(unittest.TestCase):
+    """What the searches found, kept only when it is about the voter, grouped by where it lives."""
+
+    def kept(self, web):
+        return [h["title"] for h in webhits.all_hits(web)]
+
+    def test_people_search_sites_and_other_people_are_left_out(self):
+        web = organize([
+            page("Nora Quill, Palatine IL", url="https://www.whitepages.com/name/Nora-Quill"),
+            page("Nora Quill in Palatine", url="https://m.fastpeoplesearch.com/nora-quill_id_1"),
+            page("Michael Quill | Palatine", "Michael Quill of Palatine, IL"),
+            page("Nora Smith & Bo Quill wedding"),
+            page("Coaching staff", "Nora Quill nquill@d1.example Track, Palatine IL 60067"),
+            page("NORA QUILL'S bakery opens"),
+            page("Nora J. Quill named principal"),
+            page("Staff list", "Quill, Nora - Science"),
+            page("Profile", url="https://example.org/people/nora-quill-29"),
+            page("Nora O'Quill"),
+        ])
+        self.assertEqual(web["removed"], {"people_search": 2, "other_people": 3, "age_does_not_fit": 0})
+        self.assertEqual(self.kept(web), ["Coaching staff", "NORA QUILL'S bakery opens",
+                                          "Nora J. Quill named principal", "Staff list", "Profile"])
+        self.assertEqual([h["match"] for h in web["pages"]], ["likely", "same name", "same name", "same name",
+                                                              "same name"])
+
+    def test_an_apostrophe_or_space_in_the_last_name_still_matches(self):
+        person = {**NORA, "last_name": "ODONNELL", "full_name": "Nora Odonnell", "previous_last_names": []}
+        web = organize([page("Nora O'Donnell (@noraod)", url="https://www.instagram.com/noraod/"),
+                        page("Coach list", "Nora O Donnell, Track"), page("Nora ODonnell's art show"),
+                        page("Patrick O'Donnell in Palatine")], person=person)
+        self.assertEqual(len(webhits.all_hits(web)), 3)
+        self.assertEqual(web["removed"]["other_people"], 1)
+
+    def test_an_age_next_to_the_name_rules_a_namesake_out(self):
+        web = organize([
+            page("Nora Quill, age 55, Palatine"),                                   # older than she is today
+            page("Nora Quill, 30, of Palatine", date="Mar 1, 2020"),                # she was 23 then
+            page("Nora Quill (born 1961)"),
+            page("Nora Quill was born in May of 1961 in Ohio"),
+            page("Nora Quill, 12, wins the spelling bee", date="2009"),             # she was 12 then
+            page("Nora Quill, 25, of Palatine"),                                    # undated: could be old
+            page("Nora Quill spoke at the 125-year-old church"),                    # not her age
+            page("Nora Quill 12th district results", date="2020"),
+            page("Nora Quill (b. 1997) joins the board"),
+        ])
+        self.assertEqual(web["removed"]["age_does_not_fit"], 4)
+        self.assertEqual(len(webhits.all_hits(web)), 5)
+        self.assertIsNone(webhits.age_conflict("nora quill, age 55", webhits._name_pattern("nora", "quill"),
+                                               None, None))  # no birth year: nothing to compare
+
+    def test_social_media_is_grouped_by_platform_with_accounts_first(self):
+        web = organize([
+            page("Bake sale", "Thanks to Nora Quill!", url="https://www.facebook.com/groups/palatinebakers/posts/9"),
+            page("Nora Quill (@noraq) • Instagram photos", url="https://www.instagram.com/noraq/"),
+            page("Nora Quill - Palatine, Illinois", url="https://www.facebook.com/nora.quill.5"),
+            page("Nora Quill on X", "Nora Quill: big win today", url="https://x.com/noraq/status/1"),
+            page("Nora Quill (@noraq.art) | TikTok", url="https://www.tiktok.com/@noraq.art"),
+            page("Nora Quill - Teacher - Maple Schools | LinkedIn", "Palatine, Illinois",
+                 url="https://www.linkedin.com/in/nora-quill-1a2b"),
+            page("Nora Quill reel", url="https://www.instagram.com/reel/abc/"),
+            page("Our team", "Nora Quill, teacher", url="https://www.facebook.com/MapleSchools/"),
+        ])
+        social = web["social"]
+        self.assertEqual(list(social), ["Facebook", "Instagram", "X / Twitter", "TikTok", "LinkedIn"])
+        # the account first; a group post and an organisation's page only mention her
+        self.assertEqual([(h["kind"], h.get("handle"), h["match"]) for h in social["Facebook"]],
+                         [("profile", "nora.quill.5", "likely"), ("mention", None, "same name"),
+                          ("mention", None, "same name")])
+        self.assertEqual([(h["kind"], h.get("handle")) for h in social["Instagram"]],
+                         [("profile", "@noraq"), ("mention", None)])
+        self.assertEqual(social["X / Twitter"][0]["kind"], "mention")  # a post, not the account
+        self.assertEqual(social["TikTok"][0]["handle"], "@noraq.art")
+        self.assertEqual(social["LinkedIn"][0]["handle"], "nora-quill-1a2b")
+        self.assertEqual((web["news"], web["pages"]), ([], []))
+
+    def test_a_page_found_by_several_searches_is_listed_once(self):
+        url = "https://www.registry.example/nora-brandt-and-sam-quill/42"
+        profile = {"person": NORA, "household": {}}
+        web = webhits.organize([], {"identity_prev_BRANDT": {"results": [page("Nora Brandt & Sam Quill registry",
+                                                                              url=url)]},
+                                    "term_x": {"results": [page("Nora Brandt & Sam Quill - Liste", url=url + "?lang=fr")]}},
+                               profile)
+        (hit,) = webhits.all_hits(web)
+        self.assertEqual((hit["found_by"], hit["as"]), (["identity_prev_BRANDT", "term_x"], "Brandt"))
+
+    def test_a_co_resident_with_the_same_name_marks_those_pages(self):
+        household = {"co_residents": [{"name": "Nora Brandt", "surname_display": "Brandt", "age": "54"},
+                                      {"name": "Sam Brandt", "surname_display": "Brandt", "age": "24"}]}
+        web = organize([page("Nora Brandt, library trustee", "Palatine Township"),
+                        page("Nora Brandt & Sam Quill wedding registry", "Palatine, IL"),
+                        page("Nora Quill coaching staff", "Palatine")], household=household)
+        board, wedding, coach = (next(h for h in web["pages"] if h["title"].startswith(t))
+                                 for t in ("Nora Brandt, library", "Nora Brandt &", "Nora Quill"))
+        self.assertEqual(board["warning"], "Nora Brandt (54) also lives at this address and has this name, "
+                                           "so this page may be about them")
+        self.assertEqual(board["match"], "same name")  # the place can't tell them apart
+        self.assertNotIn("warning", wedding)  # it gives her current last name too
+        self.assertEqual((wedding["match"], coach["match"]), ("likely", "likely"))
+        self.assertEqual(web["pages"][-1], board)  # listed last
+
+    def test_a_profile_saved_before_this_is_organized_when_read(self):
+        old = {"person": NORA, "web": {
+            "news": {"error": "Google News hasn't returned any results for this query.", "results": []},
+            "platform_social": {"results": [page("Nora Quill (@noraq)", url="https://www.instagram.com/noraq/"),
+                                            page("x", url="https://www.spokeo.com/Nora-Quill")]},
+            "identity": {"error": "HTTP Error 429", "results": []}}}
+        web = webhits.section(old)
+        self.assertEqual(list(web["social"]), ["Instagram"])
+        self.assertEqual(web["removed"]["people_search"], 1)
+        self.assertEqual([s.get("error") for s in web["searches"]], [None, None, "HTTP Error 429"])
+        row = report.summary_row(old)
+        self.assertEqual((row["likely_theirs"], row["same_name_only"]), (0, 1))
+        self.assertIn("**1 search(es) FAILED** (Web)", report.render(old))
+
+
+class SearchRetryTests(unittest.TestCase):
+    """A search with the voter's place that finds nothing about them runs again without it."""
+
+    def test_the_retry_runs_only_when_nothing_names_them(self):
+        calls = []
+
+        def google(q, pages=1, **_):
+            calls.append(q)
+            if q == "with place":
+                return {"results": [page("Patrick Quill of Palatine")]}
+            if q == "found":
+                return {"results": [page("Nora Quill of Palatine")]}
+            if q == "broken":
+                return {"error": "HTTP Error 429", "results": []}
+            return {"results": [page("Nora Quill (@noraq)", url="https://www.instagram.com/noraq/")]}
+        plan = [("a", {"engine": "google", "q": "with place", "fallback": "without"}),
+                ("b", {"engine": "google", "q": "found", "fallback": "never"}),
+                ("c", {"engine": "google", "q": "broken", "fallback": "never"}),
+                ("d", {"engine": "google", "q": "with place"})]
+        profile = {"person": NORA}
+        with patch.object(serpapi, "google", google):
+            raw = profiler.run_plan(plan, delay=0, profile=profile)
+        self.assertEqual(calls, ["with place", "without", "found", "broken", "with place"])
+        self.assertEqual((raw["a"]["query"], raw["a"]["fallback"], len(raw["a"]["results"])),
+                         ("with place", "without", 2))
+        self.assertNotIn("fallback", raw["b"])
+        profile["web"] = webhits.organize(plan, raw, profile)
+        self.assertEqual(profiler.searches_run(profile, 4), 5)
+        self.assertEqual(list(profile["web"]["social"]), ["Instagram"])
+
+    def test_serpapi_never_returns_another_querys_results(self):
+        seen = []
+
+        def search(engine, use_cache=True, **params):
+            seen.append(params)
+            if params["q"] == "corrected":
+                return {"search_information": {"organic_results_state": "Showing results for (fixed spelling)"},
+                        "organic_results": [{"link": "https://example.org/marcia", "title": "Marcia Quill"}]}, {}
+            if params["q"] == "empty":
+                return {"error": "Google hasn't returned any results for this query."}, {}
+            return {"search_information": {"organic_results_state": "Results for exact spelling"},
+                    "organic_results": [{"link": "https://example.org/nora", "title": "Nora Quill"}]}, {}
+        with patch.object(serpapi, "search", search):
+            corrected = serpapi.google("corrected")
+            empty = serpapi.google("empty")
+            fine = serpapi.google("fine")
+        self.assertEqual(corrected["results"], [])
+        self.assertIn("fixed spelling", corrected["note"])
+        self.assertEqual(empty, {"results": []})  # an empty page isn't a failed search
+        self.assertEqual([r["title"] for r in fine["results"]], ["Nora Quill"])
+        self.assertTrue(all(p["nfpr"] == 1 for p in seen))
+
+
+class HouseholdTests(unittest.TestCase):
+    def test_co_residents_are_labelled_by_generation_not_as_partners(self):
+        me = {"voter_id": "1", "address": "1 Elm St", "age": "29", "last_name": "Quill", "full_name": "Nora Quill"}
+        others = [{"voter_id": str(i), "address": "1 ELM STREET", "age": age, "last_name": "Brandt",
+                   "full_name": f"X{i} Brandt"} for i, age in ((2, "54"), (3, "24"), (4, "8"), (5, ""))]
+        got = {c["voter_id"]: c["classification"] for c in household.co_residents(me, [me, *others])["matches"]}
+        self.assertEqual(got, {"2": "older_generation", "3": "same_generation", "4": "younger_generation",
+                               "5": "co_resident"})
 
 
 class WikidataBirthYearTests(unittest.TestCase):
@@ -420,37 +633,65 @@ class JobTests(unittest.TestCase):
                     {"url": "https://www.facebook.com/ann.lee.4521", "title": "Ann Lee - Chicago, Illinois",
                      "snippet": "Ann Lee lives in Chicago, Illinois. Works at the Field Museum."},
                     {"url": "https://www.instagram.com/annlee_atx", "title": "Ann Lee (@annlee_atx)",
-                     "snippet": "Ann Lee. Austin, Texas. Coffee and dogs."}]}
+                     "snippet": "Ann Lee. Austin, Texas. Coffee and dogs."},
+                    {"url": "https://www.facebook.com/groups/chicagobakers/posts/123", "title": "Bake-off winners",
+                     "snippet": "Congratulations to Ann Lee of Chicago!"}]}
             if q.startswith('"ANN LEE" "CHICAGO"'):
-                return {"results": [{"url": "https://www.whitepages.com/name/Ann-Lee/Chicago-IL",
-                                     "title": "Ann Lee, Chicago", "snippet": "Ann Lee, age 55"}]}
+                return {"results": [
+                    {"url": "https://www.whitepages.com/name/Ann-Lee/Chicago-IL", "title": "Ann Lee, Chicago",
+                     "snippet": "Ann Lee, age 55"},
+                    {"url": "https://obits.example/joan-lee", "title": "Joan Lee obituary - Chicago",
+                     "snippet": "Joan Lee of Chicago, beloved mother"},
+                    {"url": "https://news.example/old-lee", "title": "Ann Lee, 81, of Chicago, honored",
+                     "snippet": "A lifelong Chicago resident."}]}
+            if q.startswith('site:linkedin.com/in "ANN LEE"') and "CHICAGO" not in q:  # the retry
+                return {"results": [{"url": "https://www.linkedin.com/in/ann-lee-77", "title": "Ann Lee - Field Museum",
+                                     "snippet": "Chicago, Illinois. Collections manager."}]}
             return {"results": []}
         with patch.object(serpapi, "google", google):
             job_dir = self.make_job("dossier", "first,last,voter_state_file_id\nAnn,Lee,SF1\n")
             self.assertEqual(jobmod.main(job_dir), 0)
         self.assertIn("state_file_id IN ('SF1')", self.queries[0])
         self.assertIn("`registered_address.address1` = '1 MAIN ST'", self.queries[1])
-        # standard depth: identity, one social search across the platforms, LinkedIn; plus Google News
-        self.assertEqual(len(self.calls), 3)
-        self.assertTrue(all("CHICAGO" in q for q in self.calls + self.news_queries), self.calls)
-        self.assertTrue(any("site:linkedin.com/in" in q for q in self.calls))
+        # standard depth: identity, one social search across the platforms, LinkedIn; plus Google News.
+        # The web and LinkedIn searches found nothing about her with her city, so each ran again without it.
+        with_city = [q for q in self.calls if "CHICAGO" in q]
+        self.assertEqual(len(with_city), 3)
+        self.assertTrue(all("CHICAGO" in q for q in self.news_queries))
+        self.assertEqual([q for q in self.calls if "CHICAGO" not in q],
+                         [f'"ANN LEE" {queryplan.EXCLUDE}', 'site:linkedin.com/in "ANN LEE"'])
+        self.assertIn("-site:whitepages.com", with_city[0])
         self.assertEqual(self.wikidata, [("ANN LEE", 1970)])  # birth year from the voter file
         out = job_dir / "out"
         (row,) = list(csv.DictReader(open(out / "people_dossier_summary.csv", encoding="utf-8")))
         self.assertEqual((row["state_file_id"], row["external_id"], row["co_residents"]), ("SF1", "LALIL1", "1"))
-        self.assertEqual((row["likely_theirs"], row["same_name_only"]), ("2", "1"))
-        self.assertEqual(row["social_profiles"], "https://www.facebook.com/ann.lee.4521")
+        # theirs: the Facebook account, the bakers' post, LinkedIn and the news story; same name: Instagram
+        self.assertEqual((row["likely_theirs"], row["same_name_only"]), ("4", "1"))
+        self.assertEqual(row["social_profiles"].split(" | "), [
+            "https://www.facebook.com/ann.lee.4521", "https://www.linkedin.com/in/ann-lee-77",
+            "https://www.facebook.com/groups/chicagobakers/posts/123"])  # accounts first
         self.assertIn("https://news.example/bake-off", row["top_links"])
         self.assertNotIn("mode", row)
+        saved = (out / "dossiers" / "LALIL1.json").read_text(encoding="utf-8")
+        for gone in ("whitepages.com/name", "joan-lee", "old-lee"):  # people search, another Lee, a namesake of 81
+            self.assertNotIn(gone, saved)
         dossier = (out / "dossiers" / "LALIL1.md").read_text(encoding="utf-8")
-        self.assertIn("[~ likely theirs] [Ann Lee - Chicago, Illinois]", dossier)
-        self.assertIn("[? same name] [Ann Lee (@annlee_atx)]", dossier)
-        self.assertIn("1 data-broker hit(s) suppressed", dossier)
+        self.assertIn("Left out: 1 people-search page(s), 1 page(s) about other people, "
+                      "1 page(s) giving an age that doesn't fit.", dossier)
+        facebook = dossier[dossier.index("**Facebook**"):dossier.index("**Instagram**")]
+        self.assertIn("- Accounts:\n  - [likely theirs] **ann.lee.4521** [Ann Lee - Chicago, Illinois]", facebook)
+        self.assertIn("- Posts and pages that mention them:\n  - [likely theirs] [Bake-off winners]", facebook)
+        self.assertIn("[same name] **@annlee_atx** [Ann Lee (@annlee_atx)]", dossier)
+        self.assertIn("[likely theirs] **ann-lee-77** [Ann Lee - Field Museum]", dossier)
+        self.assertIn("_Searched, nothing found: X / Twitter, TikTok, Nextdoor._", dossier)
+        self.assertIn('then without the place: `site:linkedin.com/in "ANN LEE"`', dossier)
+        self.assertIn("| JO KIM | 54 |", dossier)
+        self.assertIn("same generation: different surname, 2y gap", dossier)
         self.assertNotIn("private mode", dossier.lower())
         names = zipfile.ZipFile(out / "people_dossiers.zip").namelist()
         self.assertEqual(sorted(names), ["LALIL1.json", "LALIL1.md"])
         status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
-        self.assertEqual((status["result"]["depth"], status["result"]["searches"]), ("standard", 4))
+        self.assertEqual((status["result"]["depth"], status["result"]["searches"]), ("standard", 6))  # 4 + 2 retries
 
     def test_dossiers_search_under_an_earlier_last_name_too(self):
         self.fake_cluster(lambda sql: [voter("ANN", "LEE", "SF1", "LALIL1")],
@@ -467,16 +708,20 @@ class JobTests(unittest.TestCase):
         with patch.object(serpapi, "google", google):
             job_dir = self.make_job("dossier", "first,last,voter_state_file_id\nAnn,Lee,SF1\n")
             self.assertEqual(jobmod.main(job_dir), 0)
-        self.assertIn('"ANN SMITH" "CHICAGO" IL', self.calls)  # web under the earlier name
-        self.assertEqual(len(self.calls), 5)  # identity, social, LinkedIn + identity and social as Smith
+        self.assertSearched('"ANN SMITH" "CHICAGO" IL')  # web under the earlier name
+        # identity, social, LinkedIn + identity and social as Smith; all but the last found nothing
+        # about her with her city, so they ran again without it
+        self.assertEqual(len(self.calls), 9)
         out = job_dir / "out"
         (row,) = list(csv.DictReader(open(out / "people_dossier_summary.csv", encoding="utf-8")))
         self.assertEqual((row["previous_last_names"], row["likely_theirs"]), ("SMITH", "2"))
         self.assertIn("https://www.facebook.com/ann.smith.77", row["social_profiles"])
         dossier = (out / "dossiers" / "LALIL1.md").read_text(encoding="utf-8")
         self.assertIn("**Earlier last name:** SMITH (in the voter file 2024-09-23 to 2025-03-10)", dossier)
-        self.assertIn("**Social media (Facebook, Instagram, X, TikTok, Nextdoor), as Smith**", dossier)
-        self.assertIn("[~ likely theirs] [Ann Smith - Chicago]", dossier)
+        self.assertIn("2 page(s) name ANN LEE or Ann Smith.", dossier)
+        self.assertIn("**Facebook**\n- Accounts:\n  - [likely theirs · as Smith] **ann.smith.77** [Ann Smith - Chicago]",
+                      dossier)
+        self.assertIn("| Social media, as Smith |", dossier)
 
     def test_dossiers_still_deliver_when_the_earlier_names_table_is_missing(self):
         self.fake_cluster(lambda sql: [voter("ANN", "LEE", "SF1", "LALIL1")],
@@ -486,7 +731,13 @@ class JobTests(unittest.TestCase):
         self.assertEqual(jobmod.main(job_dir), 0)
         status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
         self.assertIn("earlier last names not looked up: TABLE_OR_VIEW_NOT_FOUND", status["result"]["warning"])
-        self.assertEqual(len(self.calls), 3)  # no searches under earlier names
+        # no searches under earlier names: the three searches, each again without the city
+        self.assertEqual(len(self.calls), 6)
+        self.assertTrue(all('"ANN LEE"' in q for q in self.calls))
+
+    def assertSearched(self, start):
+        """A web search ran for this name and place (the people-search exclusions follow it)."""
+        self.assertTrue(any(q == start or q.startswith(start + " -site:") for q in self.calls), (start, self.calls))
 
     def summary(self, job_dir):
         return list(csv.DictReader(open(job_dir / "out" / "people_dossier_summary.csv", encoding="utf-8")))
@@ -504,8 +755,8 @@ class JobTests(unittest.TestCase):
         self.assertEqual((row["state_file_id"], row["external_id"], row["city"], row["county"]),
                          ("SF268", "LALIL268", "PALATINE", "COOK"))
         self.assertEqual((row["previous_last_names"], row["voter_match"]), ("BRANDT", "by name (unique), confirmed"))
-        self.assertIn('"Nora Quill" "PALATINE" IL', self.calls)
-        self.assertIn('"Nora BRANDT" "PALATINE" IL', self.calls)  # and under the maiden name
+        self.assertSearched('"Nora Quill" "PALATINE" IL')
+        self.assertSearched('"Nora BRANDT" "PALATINE" IL')  # and under the maiden name
         self.assertEqual(self.wikidata, [("Nora Quill", 1997)])  # birth year from the voter file
         dossier = (job_dir / "out" / "dossiers" / "LALIL268.md").read_text(encoding="utf-8")
         self.assertIn("**Earlier last name:** BRANDT (in the voter file 2024-09-23 to 2026-02-09)", dossier)
@@ -525,7 +776,7 @@ class JobTests(unittest.TestCase):
                          ("SF268", "LALIL268", "PALATINE", "BRANDT"))
         self.assertEqual(row["voter_match"], "by id, confirmed")
         self.assertEqual(self.wikidata, [("Nora Quill", 1997)])  # birth year from voter_birthdate
-        self.assertIn('"Nora BRANDT" "PALATINE" IL', self.calls)
+        self.assertSearched('"Nora BRANDT" "PALATINE" IL')
         dossier = (job_dir / "out" / "dossiers" / "LALIL268.md").read_text(encoding="utf-8")
         self.assertIn("**Earlier last name:** BRANDT (from the uploaded list)", dossier)
 
@@ -540,8 +791,8 @@ class JobTests(unittest.TestCase):
         got = {r["external_id"]: r for r in self.summary(job_dir)}
         self.assertEqual([(r["state_file_id"], r["previous_last_names"], r["voter_match"]) for r in got.values()],
                          [("SF268", "BRANDT", "by id, unconfirmed"), ("SF8", "HALE", "by name (unique), unconfirmed")])
-        self.assertIn('"Nora BRANDT" "PALATINE" IL', self.calls)
-        self.assertIn('"Jo HALE" "EVANSTON" IL', self.calls)
+        self.assertSearched('"Nora BRANDT" "PALATINE" IL')
+        self.assertSearched('"Jo HALE" "EVANSTON" IL')
         status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
         self.assertEqual(status["result"]["voter_file"], {"by_id": 1, "by_name": 1, "not_matched": 0, "unconfirmed": 2})
         self.assertIn("Voter-file match unconfirmed", got["LALIL8"]["caveats"])
@@ -557,7 +808,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual((row["state_file_id"], row["external_id"], row["city"]), ("", "", "Geneva"))
         self.assertEqual(row["voter_match"], "not matched (ambiguous)")
         self.assertEqual(self.prev_queries, [])  # no voter id, so no earlier names
-        self.assertIn('"Eva Moss" "Geneva" IL', self.calls)
+        self.assertSearched('"Eva Moss" "Geneva" IL')
         self.assertIn("Not matched to the voter file", row["caveats"])
 
     def test_dossiers_from_an_l2_export_get_their_state_file_ids(self):
