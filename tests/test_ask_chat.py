@@ -10,9 +10,11 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -695,6 +697,48 @@ class AskRouteTests(unittest.IsolatedAsyncioTestCase):
                                               headers=user)).status_code, 404)
             other = self.as_user(OTHER)
             self.assertEqual((await c.get(f"/ask/api/chats/{chat_id}/charts/{name}", headers=other)).status_code, 404)
+
+    async def test_admins_see_and_rebuild_the_voter_match_index(self):
+        server = self.load()
+        gate, runs = threading.Event(), []
+
+        class Cluster:  # stands in for the cluster executor
+            client = None
+
+            def run(self, chat_id, code, *, timeout_s):
+                runs.append((chat_id, code))
+                gate.wait(5)
+                return SimpleNamespace(status="ok", error=None, text="\n".join(
+                    f"BUILT {s}: universal.chatbot.match_index_{s} (rebuild requested)"
+                    for s in ("illinois", "wisconsin", "michigan")))
+        server.ask_match_index.executor_factory = Cluster
+        url = "/ask/api/admin/match-index"
+        async with self.client() as c:
+            staff, admin = self.as_user(STAFF), self.as_user(ADMIN)
+            self.assertEqual((await c.get(url, headers=staff)).status_code, 403)
+            self.assertEqual((await c.post(f"{url}/rebuild", json={}, headers=staff)).status_code, 403)
+            status = (await c.get(url, headers=admin)).json()
+            self.assertEqual([(s["state"], s["outcome"]) for s in status["states"]],
+                             [("illinois", None), ("wisconsin", None), ("michigan", None)])
+            self.assertEqual((status["running"], status["refresh_hour_utc"]), (False, 9))
+            self.assertEqual((await c.post(f"{url}/rebuild", content="x", headers=admin)).status_code, 415)
+            r = await c.post(f"{url}/rebuild", json={}, headers=admin)
+            self.assertEqual((r.status_code, r.json()["started"], r.json()["running"]), (202, True, True))
+            self.assertEqual((await c.post(f"{url}/rebuild", json={}, headers=admin)).status_code, 409)
+            gate.set()
+            for _ in range(100):
+                status = (await c.get(url, headers=admin)).json()
+                if not status["running"]:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertEqual([s["outcome"] for s in status["states"]], ["built", "built", "built"])
+            self.assertEqual((status["last_reason"], status["error"]), ("admin", None))
+            self.assertEqual(len(runs), 1)
+            self.assertIn("'rebuild requested'", runs[0][1])  # "Rebuild now" never skips a state
+            page = await c.get("/ask", headers={**admin, "accept": "text/html"})
+            self.assertIn('id="ops-btn"', page.text)
+            page = await c.get("/ask", headers={**staff, "accept": "text/html"})
+            self.assertNotIn('id="ops-btn"', page.text)
 
     async def test_the_page_shows_who_is_signed_in(self):
         server = self.load()

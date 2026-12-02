@@ -240,6 +240,10 @@ dialog.help::backdrop{background:rgba(15,18,22,.45)}
 .help-body table{border-collapse:collapse;width:100%;font-size:13.5px;margin-top:6px}
 .help-body td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--text-2)}
 .help-body td:first-child{white-space:nowrap;font-weight:600;color:var(--text)}
+.ops-detail{display:block;margin-top:2px;font-size:12.5px;font-weight:400;color:var(--muted);word-break:break-word}
+.help-body .ops-error{color:var(--red);font-weight:600}
+.help-body td.ops-when{white-space:nowrap}
+.ops-actions{display:flex;align-items:center;gap:12px;margin-top:16px}
 .x-btn{width:32px;height:32px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
 .x-btn:hover{background:var(--surface-2);color:var(--text)}
 
@@ -393,6 +397,20 @@ dialog.help::backdrop{background:rgba(15,18,22,.45)}
       <li><b>Answer looks off?</b> Ask <i>"can you double-check that?"</i> or <i>"show me the raw numbers."</i></li>
       <li><b>Still stuck?</b> Contact the Surus tech team.</li>
     </ul>
+  </div>
+</dialog>
+
+<dialog class="help" id="ops" aria-labelledby="ops-title">
+  <div class="help-head">
+    <h2 id="ops-title">Voter match index</h2>
+    <button class="x-btn" id="ops-close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="help-body">
+    <p style="margin-top:14px">Matching an uploaded list to the voter file joins against a cleaned-up copy of each state's voter file. Mercury rebuilds those copies every night; a state rebuilt within the last day (by Mercury or the old chatbot) is skipped. A rebuild takes a few minutes per state and starts the Databricks cluster if it is off.</p>
+    <div id="ops-status"><p>Loading…</p></div>
+    <div class="ops-actions"><button class="btn primary" id="ops-rebuild" type="button">Rebuild now</button><span id="ops-note" class="ops-detail"></span></div>
   </div>
 </dialog>
 
@@ -1226,6 +1244,45 @@ els.inner.addEventListener('toggle', (e) => {
   }
 }, true);
 $('help-btn').addEventListener('click', () => els.help.showModal());
+
+// ── admins: the voter match index's nightly refresh ──────────────────────────
+if ($('ops-btn')) {
+  const ops = $('ops');
+  let opsTimer = null;
+  const OUTCOME = { built: 'Rebuilt', skipped: 'Already fresh, skipped', error: 'Failed' };
+  const when = (t) => (t ? new Date(t).toLocaleString() : '');
+  const title = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  function renderOps(s) {
+    const rows = s.states.map((x) => `<tr><td>${esc(title(x.state))}</td><td>${esc(OUTCOME[x.outcome] || 'Not rebuilt by Mercury yet')}`
+      + `${x.detail ? `<span class="ops-detail">${esc(x.detail)}</span>` : ''}</td><td class="ops-when">${esc(when(x.at))}</td></tr>`).join('');
+    const last = s.last_finished ? `Last run ${esc(when(s.last_finished))} (${esc(s.last_reason === 'admin' ? 'Rebuild now' : 'nightly')}).` : 'Mercury has not run it yet.';
+    const next = s.auto_refresh ? ` Next nightly run ${esc(when(s.next_refresh))}.` : ' The nightly run is turned off (MATCH_INDEX_AUTO_REFRESH).';
+    $('ops-status').innerHTML = `<table><tbody>${rows}</tbody></table>`
+      + `<p style="margin-top:12px">${s.running ? '<b>Rebuilding now…</b> ' : ''}${last}${next}</p>`
+      + (s.error && !s.running ? `<p class="ops-error">Last run failed: ${esc(s.error)}</p>` : '');
+    $('ops-rebuild').disabled = !!s.running;
+    $('ops-note').textContent = s.running ? 'This page checks again every 15 seconds.' : '';
+    clearTimeout(opsTimer);
+    if (s.running && ops.open) opsTimer = setTimeout(loadOps, 15000);
+  }
+  async function loadOps() {
+    try { renderOps(await api('GET', '/ask/api/admin/match-index')); }
+    catch (e) { $('ops-status').innerHTML = `<p class="ops-error">${esc(e.message)}</p>`; }
+  }
+  $('ops-btn').addEventListener('click', () => { ops.showModal(); loadOps(); });
+  $('ops-close').addEventListener('click', () => ops.close());
+  ops.addEventListener('click', (e) => { if (e.target === ops) ops.close(); });
+  ops.addEventListener('close', () => clearTimeout(opsTimer));
+  $('ops-rebuild').addEventListener('click', async () => {
+    $('ops-rebuild').disabled = true;
+    try { renderOps(await api('POST', '/ask/api/admin/match-index/rebuild', {})); }
+    catch (e) {
+      if (e.status === 409) { loadOps(); return; }  // already running
+      $('ops-note').textContent = e.message;
+      $('ops-rebuild').disabled = false;
+    }
+  });
+}
 $('help-close').addEventListener('click', () => els.help.close());
 els.help.addEventListener('click', (e) => { if (e.target === els.help) els.help.close(); });
 $('theme-btn').addEventListener('click', () => {
