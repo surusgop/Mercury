@@ -2293,6 +2293,7 @@ if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)  # mercury_chat.py and hermes_plugins/ sit next to server.py
 
 from mercury_chat import AskAPI, AskDeps, ChatStore, HermesAgentAPI, RunManager  # noqa: E402
+from mercury_match_index import MatchIndexMaintainer, settings as match_index_settings  # noqa: E402
 
 ASK_PAGE_FILE = Path(__file__).parent / "templates" / "ask.html"
 ASK_PASSWORD_ADMIN_EMAIL = "admin"  # the emergency username/password login has no email
@@ -2463,6 +2464,27 @@ def ask_feedback_sink(agent: str, row: dict) -> None:
     drop_in_inbox(MERCURY_DIR / "log-inbox" / agent, "feedback", row)
 
 
+def _match_index_executor():
+    """A cluster executor for the match-index rebuild (its own execution context), or
+    None when Databricks isn't configured. Same settings as the agents' plugin."""
+    from hermes_plugins.surus_databricks import DEFAULT_CLUSTER_ID, DEFAULT_MATCH_INDEX_SCHEMA, DEFAULT_VOLUME
+    from hermes_plugins.surus_databricks.dbx import DatabricksClient
+    from hermes_plugins.surus_databricks.executor import ClusterExecutor
+    env = {**os.environ, **read_env(ENV_FILE)}
+    client = DatabricksClient.from_env(env)
+    if client is None:
+        return None
+    return ClusterExecutor(client, (env.get("DATABRICKS_CLUSTER_ID") or "").strip() or DEFAULT_CLUSTER_ID,
+                           (env.get("SURUS_VOLUME") or "").strip() or DEFAULT_VOLUME,
+                           MERCURY_DIR / "match-index" / "contexts.json",
+                           match_index_schema=(env.get("MATCH_INDEX_SCHEMA") or "").strip() or DEFAULT_MATCH_INDEX_SCHEMA)
+
+
+# The voter match index's nightly refresh, which the old chatbot used to run (see
+# mercury_match_index.py); admins see it and can rebuild from /ask.
+ask_match_index = MatchIndexMaintainer(_match_index_executor, MERCURY_DIR / "match-index" / "status.json",
+                                       **match_index_settings({**os.environ, **read_env(ENV_FILE)}))
+
 ask_store = ChatStore(MERCURY_DIR / "chats.sqlite3")
 ask_hermes = HermesAgentAPI(f"http://{HERMES_API_SERVER_HOST}:{HERMES_API_SERVER_PORT}",
                             surus_agent_api_key, lambda: get_http_client())
@@ -2471,7 +2493,7 @@ ASK = AskAPI(AskDeps(identity=ask_identity, agents=ask_agents_for, store=ask_sto
                      api=ask_hermes, list_files=ask_list_files, open_file=ask_open_file,
                      feedback_sink=ask_feedback_sink, put_upload=ask_put_upload,
                      upload_dir=MERCURY_DIR / "uploads", upload_max_bytes=_ask_upload_max_bytes(),
-                     jobs_dir=MERCURY_DIR / "voter-profiler" / "jobs"))
+                     jobs_dir=MERCURY_DIR / "voter-profiler" / "jobs", match_index=ask_match_index))
 
 
 def _script_json(value) -> str:
@@ -2486,7 +2508,8 @@ async def page_ask(request: Request) -> Response:
     if user is None:
         return guard(request)
     shown = "Admin (password login)" if user["email"] == ASK_PASSWORD_ADMIN_EMAIL else user["email"]
-    admin_links = ('<a class="top-link" href="/setup">Open Setup</a>'
+    admin_links = ('<button class="top-link" id="ops-btn" type="button" aria-haspopup="dialog">Match index</button>'
+                   '<a class="top-link" href="/setup">Open Setup</a>'
                    '<a class="top-link" href="/?force=1">Hermes dashboard</a>' if user["admin"] else "")
     html = (ASK_PAGE_FILE.read_text(encoding="utf-8")
             .replace("__BOOT_JSON__", _script_json({"email": user["email"], "name": user["name"],
@@ -5663,9 +5686,13 @@ async def lifespan(app):
         print(f"[backup-job] could not reconcile jobs at boot: {exc}", flush=True)
     preparation.update(state="running", phase="starting", message="Preparing Hermes…")
     _preparation_task = asyncio.create_task(_initialize_hermes())
+    if ask_match_index.start_scheduler():
+        print(f"[match-index] nightly refresh at {ask_match_index.refresh_hour_utc:02d}:00 UTC for "
+              f"{', '.join(ask_match_index.states)}", flush=True)
     try:
         yield
     finally:
+        ask_match_index.stop()
         if _preparation_task is not None:
             _preparation_task.cancel()
             await asyncio.gather(_preparation_task, return_exceptions=True)

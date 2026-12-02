@@ -786,6 +786,7 @@ class AskDeps:
     upload_dir: Path = None                         # Mercury's copies: <upload_dir>/<chat_id>/<name>
     upload_max_bytes: int = 250 * 1024 * 1024
     jobs_dir: Path = None                           # the voter profiler's jobs (job.json + status.json each)
+    match_index: object = None                      # mercury_match_index.MatchIndexMaintainer (admins only)
 
 
 def _error(message: str, status: int) -> JSONResponse:
@@ -810,6 +811,8 @@ class AskAPI:
             Route("/ask/api/chats/{chat_id}/charts/{name}", self.chart, methods=["GET"]),
             Route("/ask/api/chats/{chat_id}/uploads/{name}", self.upload, methods=["PUT", "DELETE"]),
             Route("/ask/api/chats/{chat_id}/jobs", self.jobs, methods=["GET"]),
+            Route("/ask/api/admin/match-index", self.match_index, methods=["GET"]),
+            Route("/ask/api/admin/match-index/rebuild", self.match_index_rebuild, methods=["POST"]),
         ]
 
     # ── helpers ───────────────────────────────────────────────────────────────
@@ -870,7 +873,33 @@ class AskAPI:
         return JSONResponse({"chat": self._summary(chat), "run": {"key": run.key, "turn": run.turn}},
                             status_code=202)
 
+    def _admin(self, request: Request) -> tuple[Optional[dict], Optional[Response]]:
+        user, err = self._who(request)
+        if err:
+            return None, err
+        if not user.get("admin"):
+            return None, _error("Only admins can do that.", 403)
+        if self.d.match_index is None:
+            return None, _error("Not available.", 404)
+        return user, None
+
     # ── endpoints ─────────────────────────────────────────────────────────────
+    async def match_index(self, request: Request) -> Response:
+        """GET: the voter match index's refresh status (admins)."""
+        _user, err = self._admin(request)
+        return err or JSONResponse(self.d.match_index.status())
+
+    async def match_index_rebuild(self, request: Request) -> Response:
+        """POST: rebuild every state's match index now, in the background (admins)."""
+        _user, err = self._admin(request)
+        if err:
+            return err
+        _body, err = await self._json(request)
+        if err:
+            return err
+        started = self.d.match_index.rebuild_in_background(force=True, reason="admin")
+        return JSONResponse({"started": started, **self.d.match_index.status()}, status_code=202 if started else 409)
+
     async def me(self, request: Request) -> Response:
         user, err = self._who(request)
         if err:
