@@ -55,11 +55,13 @@ ENV HERMES_REF=${HERMES_REF} \
 
 # The distro Python bootstraps PM; the application uses PM's checksum-verified
 # Python/uv/Node/npm pins from this release's lock. Keep tini as our supervisor.
+# tzdata: bots' schedules ("every day at 9am") are in their profile's time zone,
+# which Hermes resolves from the system's zoneinfo on Linux.
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         ca-certificates curl git tini python3 python-is-python3 python3-dev \
         gcc g++ make cmake libffi-dev libolm-dev libatomic1 openssh-client \
-        procps xz-utils && \
+        procps tzdata xz-utils && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=sqlite_build /opt/sqlite-fixed/lib/libsqlite3.so.3.53.4 /usr/local/lib/
@@ -100,6 +102,8 @@ RUN mkdir -p /data/.hermes
 COPY server.py /app/server.py
 COPY mercury_chat.py /app/mercury_chat.py
 COPY mercury_match_index.py /app/mercury_match_index.py
+COPY mercury_bots.py /app/mercury_bots.py
+COPY bots/ /app/bots/
 COPY template_helpers/ /app/template_helpers/
 COPY templates/ /app/templates/
 COPY surus_auth/ /app/surus_auth/

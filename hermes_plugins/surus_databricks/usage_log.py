@@ -54,8 +54,9 @@ def estimate_cost(model: str, usage: Optional[dict], provider: str = "openrouter
 class EmailLookup:
     """session id → owner email from Mercury's chat records (cached)."""
 
-    def __init__(self, db_path: Optional[Path]):
+    def __init__(self, db_path: Optional[Path], default: str = "unknown"):
         self.db_path = db_path
+        self.default = default  # who a session nobody owns belongs to, e.g. "bot:<name>" for a bot's runs
         self._cache: dict[str, str] = {}
 
     def __call__(self, session_id: str, fallback: str = "") -> str:
@@ -72,7 +73,7 @@ class EmailLookup:
                 email = ""
         if email:
             self._cache[session_id] = email
-        return email or fallback or "unknown"
+        return email or fallback or self.default
 
 
 class UsageLogger:
