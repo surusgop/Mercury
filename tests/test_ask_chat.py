@@ -740,6 +740,25 @@ class AskRouteTests(unittest.IsolatedAsyncioTestCase):
             page = await c.get("/ask", headers={**staff, "accept": "text/html"})
             self.assertNotIn('id="ops-btn"', page.text)
 
+    async def test_only_admins_see_the_bots_page(self):
+        server = self.load()
+        async with self.client() as c:
+            staff, admin = self.as_user(STAFF), self.as_user(ADMIN)
+            html = {"accept": "text/html"}
+            self.assertIn('href="/bots"', (await c.get("/ask", headers={**admin, **html})).text)
+            self.assertNotIn('href="/bots"', (await c.get("/ask", headers={**staff, **html})).text)
+            r = await c.get("/bots", headers={**staff, **html})
+            self.assertEqual((r.status_code, r.headers["location"]), (302, "/ask"))
+            r = await c.get("/bots", headers={**admin, **html})
+            self.assertEqual(r.status_code, 200)
+            self.assertIn('"timezone": "America/Chicago"', r.text)
+            self.assertIn(ADMIN, r.text)
+            self.assertNotIn("__BOOT_JSON__", r.text)
+            self.assertEqual((await c.get("/bots/api/bots", headers=staff)).status_code, 403)
+            r = await c.get("/bots/api/bots", headers=admin)
+            self.assertEqual((r.status_code, r.json()["bots"]), (200, []))
+        self.assertEqual(server.BOTS.d.root, server.MERCURY_DIR / "bots")
+
     async def test_the_page_shows_who_is_signed_in(self):
         server = self.load()
         async with self.client() as c:

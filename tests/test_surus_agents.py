@@ -4,6 +4,7 @@ configured: persona, plugin, keys, and a locked-down config."""
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -119,6 +120,40 @@ class SurusAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(server.surus_agents_status["agents"][name]["ready"])
         self.assertNotEqual(self.env(server, "staff")["API_SERVER_KEY"],
                             self.env(server, "optimizer")["API_SERVER_KEY"])
+
+    async def test_bots_get_locked_down_profiles_that_follow_setup(self):
+        server = self.load()  # bots don't wait for Databricks: a Basecamp bot never uses it
+        bots = server.MERCURY_DIR / "bots"
+        for name, kind in (("desk-bot", "basecamp"), ("signup-watch", "task")):
+            (bots / name).mkdir(parents=True)
+            (bots / name / "bot.json").write_text(json.dumps(
+                {"name": name, "kind": kind, "title": name.title(), "instructions": "Count signups."}), encoding="utf-8")
+        await server.refresh_surus_agents()  # a Setup save re-asserts the bots too
+        self.assertEqual([c[0] for c in self.created], ["desk-bot", "signup-watch"])
+        for name, toolsets in (("desk-bot", []), ("signup-watch", ["surus_databricks"])):
+            home = self.home / "profiles" / name
+            cfg = self.config(name)
+            self.assertEqual(cfg["model"], {"provider": "openrouter", "default": "x-ai/grok-4.7"})
+            self.assertEqual(cfg["platform_toolsets"], {"cron": toolsets, "api_server": toolsets, "cli": toolsets})
+            for blocked in ("terminal", "file", "code_execution", "cronjob", "memory", "web"):
+                self.assertIn(blocked, cfg["agent"]["disabled_toolsets"])
+            self.assertEqual(cfg["timezone"], "America/Chicago")
+            self.assertEqual(cfg["cron"], {"script_timeout_seconds": 1800, "output_retention": 200})
+            self.assertEqual(cfg["terminal"]["cwd"], str(bots / name / "work"))
+            self.assertEqual(self.env(server, name)["OPENROUTER_API_KEY"], SETUP_KEY)
+            self.assertEqual((home / "plugins" / "surus_databricks").is_dir(), name == "signup-watch")
+            self.assertEqual("surus_databricks" in (cfg.get("plugins") or {}).get("enabled", []), name == "signup-watch")
+        self.assertIn("a Basecamp bot for Surus Enterprises",
+                      (self.home / "profiles" / "desk-bot" / "SOUL.md").read_text(encoding="utf-8"))
+        script = (self.home / "profiles" / "desk-bot" / "scripts" / "basecamp_tick.py").read_text(encoding="utf-8")
+        self.assertIn(json.dumps(str(bots / "desk-bot")), script)
+        soul = (self.home / "profiles" / "signup-watch" / "SOUL.md").read_text(encoding="utf-8")
+        self.assertIn("## Your job\n\nCount signups.", soul)
+        new_key = "sk-or-v1-" + "7d1" * 21 + "e5f6"
+        (self.home / ".env").write_text(f"OPENROUTER_API_KEY={new_key}\n", encoding="utf-8")
+        await server.refresh_surus_agents()
+        self.assertEqual(self.env(server, "signup-watch")["OPENROUTER_API_KEY"], new_key)
+        self.assertEqual(len(self.created), 2)  # existing profiles are only re-configured
 
     async def test_the_api_server_key_is_saved_where_a_multiplexing_gateway_reads_it(self):
         # Under multiplexing Hermes reads the default profile's API_SERVER_KEY from

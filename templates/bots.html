@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bots · Mercury · Surus Enterprises</title>
+<link rel="icon" type="image/png" href="/setup/brand/surus-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=Montserrat:wght@700;800;900&display=swap" rel="stylesheet">
+<script>
+  (function () {  // theme before first paint: saved choice, else the system's
+    var saved = null;
+    try { saved = localStorage.getItem('mercury.theme'); } catch (e) {}
+    var dark = saved ? saved === 'dark' : !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  })();
+</script>
+<style>
+:root{
+  --bg:#F5F7F9;--surface:#FFFFFF;--surface-2:#EDF0F3;--line:#DFE4E9;--line-strong:#C3CAD3;
+  --text:#232932;--text-2:#333B46;--muted:#6B7684;--ink:#0F1216;
+  --red:#C3262F;--red-2:#A81F27;--red-3:#8A181F;--red-tint:#FBECEB;--red-line:#EFC2C4;
+  --error:#B3261E;--ok:#1E7A4C;--ok-tint:#E7F4EC;--warn:#8A5A00;--warn-tint:#FBF1DC;
+  --focus:rgba(195,38,47,.35);--code-bg:#F3F5F8;
+  --shadow:0 1px 2px rgba(15,18,22,.06),0 1px 1px rgba(15,18,22,.04);
+  --top:#0F1216;--top-line:#0F1216;--ease:cubic-bezier(.2,.6,.2,1);
+  color-scheme:light;
+}
+[data-theme="dark"]{
+  --bg:#0F1216;--surface:#161A20;--surface-2:#1E242C;--line:#2A313B;--line-strong:#3A434F;
+  --text:#E6E9ED;--text-2:#C9CFD6;--muted:#98A2AF;--ink:#F5F7F9;
+  --red:#E0444C;--red-2:#C3262F;--red-3:#A81F27;--red-tint:#2A1517;--red-line:#5C2327;
+  --error:#F28B82;--ok:#6CC59A;--ok-tint:#15281E;--warn:#E8B35A;--warn-tint:#2B2112;
+  --focus:rgba(224,68,76,.45);--code-bg:#12161B;
+  --shadow:0 1px 2px rgba(0,0,0,.4);--top:#0A0C0F;--top-line:#1E242C;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--text);font:400 15px/1.55 'IBM Plex Sans','Helvetica Neue',Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;min-height:100vh}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0}
+a{color:var(--red-2)}
+[data-theme="dark"] a{color:#F07A80}
+:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus);border-radius:6px}
+
+/* ── top bar (as on /ask) ── */
+.top{position:sticky;top:0;z-index:5;height:56px;display:flex;align-items:center;gap:16px;padding:0 16px 0 20px;
+  background:var(--top);color:#fff;border-bottom:1px solid var(--top-line)}
+.lockup{display:inline-flex;align-items:center;gap:12px;color:#fff!important;text-decoration:none}
+.lockup img{height:30px;width:auto;display:block}
+.wm{display:grid;gap:1px;line-height:1}
+.wm span:first-child{font:900 16.2px/1 Montserrat,Arial,sans-serif;letter-spacing:.02em;text-transform:uppercase}
+.wm span:last-child{font:700 6.5px/1 Montserrat,Arial,sans-serif;letter-spacing:.89px;text-transform:uppercase;opacity:.85}
+.product{font:700 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#C3CAD3;
+  padding-left:16px;border-left:1px solid rgba(255,255,255,.18)}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:6px;min-width:0}
+.top-btn,.top-link{height:32px;padding:0 10px;border-radius:6px;display:inline-flex;align-items:center;gap:6px;
+  color:#fff!important;text-decoration:none;font:600 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
+.top-btn:hover,.top-link:hover{background:rgba(255,255,255,.08)}
+.who{font:500 12px/1 'IBM Plex Sans',sans-serif;color:#C3CAD3;padding:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+
+/* ── page ── */
+.page{max-width:1040px;margin:0 auto;padding:28px 16px 64px}
+.eyebrow{font:700 11px/1.35 'IBM Plex Sans',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+h1{font:800 28px/1.15 Montserrat,'Helvetica Neue',Arial,sans-serif;letter-spacing:-.01em;color:var(--ink);margin-top:6px}
+.lede{color:var(--text-2);max-width:640px;margin-top:6px;font-size:14.5px}
+.back{display:inline-flex;align-items:center;gap:6px;font:600 12px/1 'IBM Plex Sans',sans-serif;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--muted);text-decoration:none;margin-bottom:14px}
+.back:hover{color:var(--text)}
+.notice{margin-bottom:16px;padding:10px 12px;border-radius:8px;background:var(--red-tint);border:1px solid var(--red-line);
+  color:var(--error);font:500 13.5px/1.45 'IBM Plex Sans',sans-serif}
+.flash{margin-bottom:16px;padding:10px 12px;border-radius:8px;background:var(--ok-tint);color:var(--ok);font:500 13.5px/1.45 'IBM Plex Sans',sans-serif}
+
+.btn{height:36px;padding:0 14px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  font:600 12px/1 'IBM Plex Sans',sans-serif;letter-spacing:.06em;text-transform:uppercase;border:1px solid var(--line-strong);
+  background:var(--surface);color:var(--text);transition:background-color 120ms var(--ease),border-color 120ms var(--ease);white-space:nowrap}
+.btn:hover{background:var(--surface-2)}
+.btn.primary{background:var(--red-2);border-color:var(--red-3);color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.10)}
+.btn.primary:hover{background:var(--red-3)}
+.btn.small{height:30px;padding:0 10px;font-size:11px}
+.btn.danger{color:var(--error)}
+.btn.danger:hover{border-color:var(--error)}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+
+/* ── bot cards ── */
+.grid{display:grid;gap:12px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
+.bot-card{display:grid;grid-template-columns:auto 1fr auto;gap:14px;padding:16px;text-decoration:none;color:inherit!important;
+  transition:border-color 120ms var(--ease)}
+.bot-card:hover{border-color:var(--line-strong)}
+.avatar{width:42px;height:42px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;flex:none;
+  font:800 15px/1 Montserrat,Arial,sans-serif;color:#fff;background:var(--ink)}
+[data-theme="dark"] .avatar{background:#2A313B}
+.avatar.basecamp{background:#1F6B4F}
+.avatar.task{background:var(--red-2)}
+.bot-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.bot-title h2,.bot-title h3{font:700 16px/1.3 'IBM Plex Sans',sans-serif;color:var(--ink)}
+.kind{font:600 10.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
+  border:1px solid var(--line-strong);border-radius:999px;padding:4px 8px}
+.desc{color:var(--text-2);font-size:13.5px;margin-top:2px}
+.job-lines{margin-top:8px;display:grid;gap:4px}
+.job-line{font-size:13px;color:var(--text-2);display:flex;gap:6px;flex-wrap:wrap;align-items:baseline}
+.job-line b{font-weight:600;color:var(--text)}
+.sep{color:var(--line-strong)}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;font:600 11.5px/1 'IBM Plex Sans',sans-serif;
+  background:var(--surface-2);color:var(--text-2);white-space:nowrap}
+.pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.pill.running{background:var(--ok-tint);color:var(--ok)}
+.pill.failing{background:var(--red-tint);color:var(--error)}
+.pill.setup{background:var(--warn-tint);color:var(--warn)}
+.pill.paused,.pill.idle{color:var(--muted)}
+.empty{padding:36px 20px;text-align:center;color:var(--text-2)}
+.empty h2{font:700 17px/1.3 'IBM Plex Sans',sans-serif;color:var(--ink);margin-bottom:6px}
+.muted{color:var(--muted)}
+.small{font-size:12.5px}
+.err-text{color:var(--error)}
+
+/* ── detail ── */
+.detail-head{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;margin-bottom:18px}
+.detail-head h1{margin:0;font-size:24px}
+.section{padding:18px 20px;margin-bottom:14px}
+.section h2{font:700 15px/1.3 'IBM Plex Sans',sans-serif;color:var(--ink);margin-bottom:4px}
+.section .hint{color:var(--muted);font-size:13px;margin-bottom:12px}
+.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;font-size:13.5px;margin:6px 0 2px}
+.kv dt{color:var(--muted)}
+.kv dd{color:var(--text);overflow-wrap:anywhere}
+.warnings{margin-top:10px;display:grid;gap:6px}
+.warning{padding:8px 10px;border-radius:6px;background:var(--warn-tint);color:var(--warn);font-size:13px}
+label.field{display:grid;gap:6px;margin-bottom:12px;font:600 12px/1.35 'IBM Plex Sans',sans-serif;letter-spacing:.04em;color:var(--text-2)}
+label.field small{font-weight:400;letter-spacing:0;color:var(--muted);font-size:12.5px}
+input.text,select.text,textarea.text{width:100%;padding:8px 10px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);
+  font:400 14px/1.45 'IBM Plex Sans',sans-serif;color:var(--text);outline:none}
+input.text,select.text{height:36px;padding:0 10px}
+textarea.text{min-height:110px;resize:vertical}
+textarea.code{font:400 12.5px/1.5 'IBM Plex Mono',ui-monospace,monospace;min-height:320px;white-space:pre;overflow:auto;tab-size:2}
+input.text:focus,select.text:focus,textarea.text:focus{border-color:var(--red);box-shadow:0 0 0 3px var(--focus)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.row>label.field{flex:1;min-width:150px}
+.sched{display:flex;gap:8px;flex-wrap:wrap}
+.sched select{min-width:190px;flex:1}
+.sched input[type=time]{width:130px;flex:none}
+.sched .custom{flex:2;min-width:200px}
+.list{display:grid;gap:8px}
+.item{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--surface)}
+.item-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px}
+.item-head b{font-weight:600}
+.item-body{margin-top:6px;font-size:13.5px;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.item.error{border-left:3px solid var(--error)}
+.status-chip{font:600 10.5px/1 'IBM Plex Sans',sans-serif;letter-spacing:.06em;text-transform:uppercase;padding:4px 7px;border-radius:4px;
+  background:var(--surface-2);color:var(--text-2)}
+.status-chip.posted{background:var(--ok-tint);color:var(--ok)}
+.status-chip.pending{background:var(--warn-tint);color:var(--warn)}
+.task{padding:16px 18px;border:1px solid var(--line);border-radius:10px;background:var(--surface);display:grid;gap:10px}
+.task-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.task-head h3{font:700 15px/1.3 'IBM Plex Sans',sans-serif;color:var(--ink)}
+.prompt{font-size:13.5px;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere;max-height:7.5em;overflow:hidden}
+.result{border-top:1px solid var(--line);padding-top:10px}
+.result>summary{cursor:pointer;font:600 12px/1.3 'IBM Plex Sans',sans-serif;letter-spacing:.04em;color:var(--text-2)}
+.answer{color:var(--text);overflow-wrap:anywhere;font-size:14px;margin-top:8px}
+.answer>*+*{margin-top:8px}
+.answer h3,.answer h4,.answer h5,.answer h6{font:700 15px/1.3 'IBM Plex Sans',sans-serif;color:var(--ink);margin-top:12px}
+.answer ul,.answer ol{padding-left:22px}
+.answer code{font:400 .88em/1 'IBM Plex Mono',ui-monospace,monospace;background:var(--surface-2);padding:1px 5px;border-radius:4px}
+pre.code{background:var(--code-bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;overflow:auto;max-height:320px;
+  font:400 12.5px/1.5 'IBM Plex Mono',ui-monospace,monospace;color:var(--text);white-space:pre}
+.answer pre code{background:none;padding:0}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px}
+.answer table{border-collapse:collapse;width:100%;font-size:13px}
+.answer th,.answer td{padding:6px 10px;text-align:left;border-bottom:1px solid var(--line)}
+.answer th{background:var(--surface-2);font-weight:600}
+.answer blockquote{border-left:3px solid var(--line-strong);padding-left:12px;color:var(--text-2)}
+.danger-zone{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+
+/* ── dialogs ── */
+dialog.modal{border:1px solid var(--line);border-top:3px solid var(--red);border-radius:8px;background:var(--surface);color:var(--text);
+  width:min(640px,calc(100% - 32px));max-height:min(90vh,920px);padding:0;box-shadow:0 12px 40px rgba(15,18,22,.25);margin:auto}
+dialog.modal::backdrop{background:rgba(15,18,22,.45)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--line)}
+.modal-head h2{font:800 19px/1.2 Montserrat,Arial,sans-serif;color:var(--ink)}
+.modal-body{padding:18px 20px 20px;overflow-y:auto;max-height:calc(min(90vh,920px) - 64px)}
+.x-btn{width:32px;height:32px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
+.x-btn:hover{background:var(--surface-2);color:var(--text)}
+.kinds{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px}
+.kind-opt{display:grid;gap:4px;padding:12px;border:1px solid var(--line-strong);border-radius:8px;cursor:pointer;font-size:13px;color:var(--text-2)}
+.kind-opt b{font-size:14px;color:var(--ink)}
+.kind-opt:has(input:checked){border-color:var(--red);box-shadow:0 0 0 3px var(--focus)}
+.kind-opt input{position:absolute;opacity:0;pointer-events:none}
+.kind-opt:has(input:focus-visible){box-shadow:0 0 0 3px var(--focus)}
+.form-err{margin:4px 0 12px;color:var(--error);font-size:13.5px}
+
+@media (max-width:720px){
+  .product,.who,.top-btn .label{display:none}
+  .top{padding:0 8px;gap:8px}
+  .page{padding-top:20px}
+  .bot-card{grid-template-columns:auto 1fr}
+  .bot-card .pill{grid-column:2;justify-self:start}
+  .detail-head{grid-template-columns:auto 1fr}
+  .detail-head .actions{grid-column:1 / -1}
+  .kv{grid-template-columns:1fr}
+  .kv dt{margin-top:6px}
+  .kinds{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<script type="application/json" id="boot">__BOOT_JSON__</script>
+<header class="top">
+  <a class="lockup" href="/ask"><img src="/setup/brand/surus-icon-white.png" alt=""><span class="wm"><span>Surus</span><span>Enterprises</span></span></a>
+  <span class="product">Mercury</span>
+  <div class="top-right">
+    <a class="top-link" href="/ask">Chat</a>
+    <button class="top-btn" id="theme-btn" aria-label="Switch between light and dark"><span aria-hidden="true">◐</span><span class="label">Theme</span></button>
+    <span class="who" title="__EMAIL__">__EMAIL__</span>
+    <a class="top-link" href="/setup">Setup</a>
+    <a class="top-link" href="/logout">Sign out</a>
+  </div>
+</header>
+
+<main class="page" id="page" aria-live="polite"></main>
+
+<dialog class="modal" id="new-dialog" aria-labelledby="new-title">
+  <div class="modal-head"><h2 id="new-title">New bot</h2>
+    <button class="x-btn" type="button" data-close aria-label="Close">✕</button></div>
+  <form class="modal-body" id="new-form" novalidate>
+    <div class="kinds" role="radiogroup" aria-label="Kind of bot">
+      <label class="kind-opt"><input type="radio" name="kind" value="task" checked>
+        <b>AI task bot</b><span>Runs tasks you describe on a schedule, with the same Databricks access as staff chat. Each run's result is saved here.</span></label>
+      <label class="kind-opt"><input type="radio" name="kind" value="basecamp">
+        <b>Basecamp bot</b><span>Reads Basecamp as its own user, drafts replies, and posts them only after an approver says "send" in Basecamp.</span></label>
+    </div>
+    <div class="row">
+      <label class="field">Name<input class="text" name="title" maxlength="80" required placeholder="e.g. Weekly signups"></label>
+      <label class="field">ID <small>lowercase, also the Hermes profile name</small><input class="text" name="name" maxlength="40" pattern="[a-z][a-z0-9-]{1,39}" placeholder="weekly-signups"></label>
+    </div>
+    <label class="field">Description <small>optional, shown on the list</small><input class="text" name="description" maxlength="300"></label>
+    <div data-kind="task">
+      <label class="field">Instructions <small>who the bot is and what it should care about, used on every run</small>
+        <textarea class="text" name="instructions" maxlength="12000" placeholder="You track new volunteer signups for the Illinois program and flag drops."></textarea></label>
+      <label class="field">First task <small>optional; you can add tasks later</small><input class="text" name="task_title" maxlength="80" placeholder="Daily signup summary"></label>
+      <label class="field">What to do<textarea class="text" name="task_prompt" maxlength="8000" placeholder="Count yesterday's new signups by county and compare with the previous 7 days."></textarea></label>
+      <div class="field" style="display:grid;gap:6px;margin-bottom:12px"><span style="font:600 12px/1.35 'IBM Plex Sans',sans-serif;letter-spacing:.04em;color:var(--text-2)">When</span><div id="new-sched"></div></div>
+    </div>
+    <p data-kind="basecamp" class="muted small" style="margin-bottom:12px" hidden>After the bot is created, add the config.toml and credentials.json from the computer it ran on (in <code>~/.config/basecamp-bot/</code>). It checks Basecamp every minute once both are in.</p>
+    <p class="form-err" id="new-err" hidden></p>
+    <div class="actions" style="justify-content:flex-end"><button class="btn" type="button" data-close>Cancel</button>
+      <button class="btn primary" type="submit" id="new-submit">Create bot</button></div>
+  </form>
+</dialog>
+
+<dialog class="modal" id="task-dialog" aria-labelledby="task-title">
+  <div class="modal-head"><h2 id="task-title">Task</h2>
+    <button class="x-btn" type="button" data-close aria-label="Close">✕</button></div>
+  <form class="modal-body" id="task-form" novalidate>
+    <label class="field" data-agent>Task name<input class="text" name="title" maxlength="80" required></label>
+    <label class="field" data-agent>What to do<textarea class="text" name="prompt" maxlength="8000" required style="min-height:160px"></textarea></label>
+    <div class="field" style="display:grid;gap:6px;margin-bottom:12px"><span style="font:600 12px/1.35 'IBM Plex Sans',sans-serif;letter-spacing:.04em;color:var(--text-2)">When <small class="tz-note" style="font-weight:400;letter-spacing:0;color:var(--muted)"></small></span><div id="task-sched"></div></div>
+    <p class="form-err" id="task-err" hidden></p>
+    <div class="actions" style="justify-content:flex-end"><button class="btn" type="button" data-close>Cancel</button>
+      <button class="btn primary" type="submit" id="task-submit">Save</button></div>
+  </form>
+</dialog>
+
+<script>
+(function () {
+'use strict';
+const BOOT = JSON.parse(document.getElementById('boot').textContent || '{}');
+const TZ = BOOT.timezone || 'America/Chicago';
+const $ = (id) => document.getElementById(id);
+const page = $('page');
+const S = { overview: null, detail: null, flash: '', error: '', timer: null };
+
+// ── utilities ────────────────────────────────────────────────────────────────
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+async function request(method, path, body, raw) {
+  const opts = { method, credentials: 'same-origin', redirect: 'manual', headers: { Accept: 'application/json' } };
+  if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = raw ? body : JSON.stringify(body); }
+  let res;
+  try { res = await fetch(path, opts); } catch (e) { throw new ApiError('Mercury could not be reached. Check your connection.', 0); }
+  if (res.type === 'opaqueredirect' || res.status === 401) { location.reload(); throw new ApiError('Signing you in again…', 401); }
+  let data = {};
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new ApiError(data.error || `Something went wrong (HTTP ${res.status}).`, res.status);
+  return data;
+}
+const api = (method, path, body) => request(method, path, body, false);
+const B = (name) => `/bots/api/bots/${encodeURIComponent(name)}`;
+const initials = (t) => (String(t || '?').match(/[A-Za-z0-9]+/g) || ['?']).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+const KIND = { basecamp: 'Basecamp bot', task: 'AI task bot' };
+const STATUS = { running: 'Running', paused: 'Paused', setup: 'Needs setup', failing: 'Failing', idle: 'No tasks' };
+const tzShort = (() => {
+  try { return new Intl.DateTimeFormat('en-US', { timeZone: TZ, timeZoneName: 'short' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName').value; }
+  catch (e) { return TZ; }
+})();
+const fmtTime = (d, withDay) => {
+  try {
+    return new Intl.DateTimeFormat('en-US', Object.assign({ timeZone: TZ, hour: 'numeric', minute: '2-digit' },
+      withDay ? { month: 'short', day: 'numeric' } : {})).format(d);
+  } catch (e) { return d.toLocaleString(); }
+};
+function when(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return String(iso);
+  const s = (Date.now() - d.getTime()) / 1000;
+  const sameDay = fmtTime(d, true).split(',')[0] === fmtTime(new Date(), true).split(',')[0];
+  if (s >= 0) {
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+    if (s < 86400 && sameDay) return `${Math.floor(s / 3600)} h ago`;
+    return fmtTime(d, true);
+  }
+  const f = -s;
+  if (f < 60) return 'within a minute';
+  if (f < 3600) return `in ${Math.ceil(f / 60)} min`;
+  return sameDay ? `at ${fmtTime(d)}` : fmtTime(d, true);
+}
+const DAYS = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+function clock(h, m) {
+  const hh = +h, mm = String(+m).padStart(2, '0');
+  return `${((hh + 11) % 12) + 1}:${mm} ${hh < 12 ? 'AM' : 'PM'}`;
+}
+function humanSchedule(j) {
+  if (j.schedule_kind === 'interval' && j.minutes) {
+    const n = +j.minutes;
+    if (n === 1) return 'Every minute';
+    if (n < 60) return `Every ${n} minutes`;
+    if (n % 1440 === 0) return n === 1440 ? 'Every day' : `Every ${n / 1440} days`;
+    if (n % 60 === 0) return n === 60 ? 'Every hour' : `Every ${n / 60} hours`;
+    return `Every ${n} minutes`;
+  }
+  const m = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-6])$/.exec(j.expr || '');
+  if (j.schedule_kind === 'cron' && m) {
+    const at = clock(m[2], m[1]);
+    if (m[3] === '*') return `Daily at ${at}`;
+    if (m[3] === '1-5') return `Weekdays at ${at}`;
+    return `${DAYS[+m[3]]} at ${at}`;
+  }
+  return j.schedule || '—';
+}
+const failed = (j) => ['error', 'blocked_config', 'delivery_failed'].includes(j.last_status);
+function jobLine(j) {
+  const bits = [`<b>${esc(j.title)}</b>`, esc(humanSchedule(j))];
+  if (!j.enabled) bits.push(/^Waiting for its Basecamp settings/.test(j.paused_reason || '') ? 'waiting for setup'
+    : j.paused_reason ? esc(j.paused_reason) : 'paused');
+  if (j.last_run_at) bits.push(`last run ${esc(when(j.last_run_at))}${failed(j) ? ' <span class="err-text">· failed</span>' : ''}`);
+  else bits.push('not run yet');
+  if (j.enabled && j.next_run_at) bits.push(`next ${esc(when(j.next_run_at))}`);
+  return `<div class="job-line">${bits.join('<span class="sep">·</span>')}</div>`;
+}
+const pill = (status) => `<span class="pill ${esc(status)}">${esc(STATUS[status] || status)}</span>`;
+const avatar = (b) => `<span class="avatar ${esc(b.kind)}" aria-hidden="true">${esc(initials(b.title))}</span>`;
+
+// ── Markdown (same safe renderer as the chat page: everything is escaped first) ─
+function inline(s) {
+  const codes = [];
+  let h = esc(s).replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  return h.replace(/\u0000(\d+)\u0000/g, (m, i) => `<code>${codes[+i]}</code>`);
+}
+const LIST_RE = /^\s*([-*+]|\d+[.)])\s+/;
+const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+const cells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+function md(src) {
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let i = 0;
+  const startsBlock = (j) => /^\s*(```|#{1,6}\s|>)/.test(lines[j]) || LIST_RE.test(lines[j])
+    || (lines[j].includes('|') && j + 1 < lines.length && isTableSep(lines[j + 1]));
+  while (i < lines.length) {
+    const line = lines[i];
+    let m;
+    if (/^\s*```/.test(line)) {
+      const buf = []; i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      out.push(`<pre class="code"><code>${esc(buf.join('\n'))}</code></pre>`);
+    } else if (!line.trim()) { i++; }
+    else if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
+      const level = Math.min(m[1].length + 2, 6);
+      out.push(`<h${level}>${inline(m[2])}</h${level}>`); i++;
+    } else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { out.push('<hr>'); i++; }
+    else if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const head = cells(line); const rows = []; i += 2;
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++]));
+      out.push('<div class="table-wrap"><table><thead><tr>' + head.map((c) => `<th>${inline(c)}</th>`).join('')
+        + '</tr></thead><tbody>' + rows.map((r) => '<tr>' + r.map((c) => `<td>${inline(c)}</td>`).join('') + '</tr>').join('')
+        + '</tbody></table></div>');
+    } else if (/^\s*>/.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ''));
+      out.push(`<blockquote>${md(buf.join('\n'))}</blockquote>`);
+    } else if (LIST_RE.test(line)) {
+      const ordered = /^\s*\d+[.)]\s+/.test(line); const items = [];
+      while (i < lines.length && LIST_RE.test(lines[i])) {
+        let item = lines[i++].replace(LIST_RE, '');
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !LIST_RE.test(lines[i])) item += ' ' + lines[i++].trim();
+        items.push(`<li>${inline(item)}</li>`);
+      }
+      out.push(ordered ? `<ol>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`);
+    } else {
+      const buf = [];
+      while (i < lines.length && lines[i].trim() && !(buf.length && startsBlock(i))) buf.push(lines[i++]);
+      out.push(`<p>${buf.map(inline).join('<br>')}</p>`);
+    }
+  }
+  return out.join('');
+}
+
+// ── schedule picker: builds a Hermes schedule ("every 5m", "0 9 * * 1-5", …) ─
+const PRESETS = [
+  ['every 1m', 'Every minute'], ['every 5m', 'Every 5 minutes'], ['every 15m', 'Every 15 minutes'],
+  ['every 30m', 'Every 30 minutes'], ['every 1h', 'Every hour'], ['every 2h', 'Every 2 hours'],
+  ['every 6h', 'Every 6 hours'], ['every 12h', 'Every 12 hours'],
+  ['daily', 'Every day at…'], ['weekdays', 'Weekdays at…'], ['weekly', 'Once a week on…'], ['custom', 'Custom…'],
+];
+function pickerFor(j) {  // the picker's state for an existing job
+  if (!j) return { preset: 'every 1h', time: '09:00', day: '1', custom: '' };
+  if (j.schedule_kind === 'interval' && j.minutes) {
+    const n = +j.minutes;
+    const key = n % 60 === 0 && n >= 60 ? `every ${n / 60}h` : `every ${n}m`;
+    if (PRESETS.some((p) => p[0] === key)) return { preset: key, time: '09:00', day: '1', custom: '' };
+    return { preset: 'custom', time: '09:00', day: '1', custom: `every ${n}m` };
+  }
+  const m = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-6])$/.exec(j.expr || '');
+  if (m) {
+    const time = `${String(m[2]).padStart(2, '0')}:${String(m[1]).padStart(2, '0')}`;
+    if (m[3] === '*') return { preset: 'daily', time, day: '1', custom: '' };
+    if (m[3] === '1-5') return { preset: 'weekdays', time, day: '1', custom: '' };
+    return { preset: 'weekly', time, day: m[3], custom: '' };
+  }
+  return { preset: 'custom', time: '09:00', day: '1', custom: j.expr || j.schedule || '' };
+}
+function renderPicker(host, state) {
+  host.innerHTML = `<div class="sched">
+    <select class="text" data-p="preset" aria-label="How often">${PRESETS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>
+    <select class="text" data-p="day" aria-label="Day of the week" style="flex:0 0 150px">${DAYS.map((d, i) => `<option value="${i}">${d.slice(0, -1)}</option>`).join('')}</select>
+    <input class="text" type="time" data-p="time" aria-label="Time of day" step="300">
+    <input class="text custom" data-p="custom" maxlength="120" placeholder="every 45m · 0 8 * * 1,3,5 · every monday 9am" aria-label="Custom schedule">
+  </div>`;
+  const q = (k) => host.querySelector(`[data-p="${k}"]`);
+  q('preset').value = state.preset; q('time').value = state.time; q('day').value = state.day; q('custom').value = state.custom;
+  const sync = () => {
+    const p = q('preset').value;
+    q('time').hidden = !['daily', 'weekdays', 'weekly'].includes(p);
+    q('day').hidden = p !== 'weekly';
+    q('custom').hidden = p !== 'custom';
+  };
+  q('preset').addEventListener('change', sync);
+  sync();
+}
+function readPicker(host) {
+  const q = (k) => host.querySelector(`[data-p="${k}"]`);
+  const p = q('preset').value;
+  if (p === 'custom') return q('custom').value.trim();
+  if (!['daily', 'weekdays', 'weekly'].includes(p)) return p;
+  const [h, m] = (q('time').value || '09:00').split(':').map((x) => +x);
+  const dow = p === 'daily' ? '*' : p === 'weekdays' ? '1-5' : q('day').value;
+  return `${m} ${h} * * ${dow}`;
+}
+
+// ── rendering: the list ──────────────────────────────────────────────────────
+function banner() {
+  return (S.error ? `<div class="notice" role="alert">${esc(S.error)}</div>` : '')
+    + (S.flash ? `<div class="flash" role="status">${esc(S.flash)}</div>` : '');
+}
+function renderList() {
+  const o = S.overview;
+  const bots = o ? o.bots : [];
+  const cards = bots.map((b) => {
+    const extra = [];
+    if (b.kind === 'basecamp') {
+      if (!b.ready) extra.push('Add its config.toml and credentials.json to start it');
+      if (b.pending) extra.push(`${b.pending} draft${b.pending === 1 ? '' : 's'} waiting for approval`);
+      if (b.waiting) extra.push(`${b.waiting} item${b.waiting === 1 ? '' : 's'} not drafted yet`);
+    }
+    return `<a class="card bot-card" href="#${esc(b.name)}">
+      ${avatar(b)}
+      <div style="min-width:0">
+        <div class="bot-title"><h2>${esc(b.title)}</h2><span class="kind">${esc(KIND[b.kind])}</span></div>
+        ${b.description ? `<p class="desc">${esc(b.description)}</p>` : ''}
+        <div class="job-lines">${b.jobs.map(jobLine).join('') || '<div class="job-line muted">No scheduled tasks yet.</div>'}
+        ${extra.length ? `<div class="job-line muted">${esc(extra.join(' · '))}</div>` : ''}</div>
+      </div>
+      ${pill(b.status)}
+    </a>`;
+  }).join('');
+  page.innerHTML = `${banner()}
+    <div class="page-head"><div><p class="eyebrow">Mercury</p><h1>Bots</h1>
+      <p class="lede">Bots work on their own, on a schedule, on Mercury's server. Times are ${esc(tzShort)} (${esc(TZ)}).</p></div>
+      <button class="btn primary" type="button" id="new-btn"><span aria-hidden="true">＋</span> New bot</button></div>
+    ${o == null ? '<p class="muted">Loading…</p>' : bots.length ? `<div class="grid">${cards}</div>`
+      : `<div class="card empty"><h2>No bots yet</h2><p>Create an AI task bot to run a Databricks task on a schedule, or bring over a Basecamp bot.</p></div>`}`;
+  $('new-btn').addEventListener('click', openNew);
+}
+
+// ── rendering: one bot ───────────────────────────────────────────────────────
+function headHTML(b) {
+  const check = b.kind === 'basecamp' && b.ready ? b.jobs[0] : null;  // nothing to start before it's set up
+  const acts = [];
+  if (check) {
+    acts.push(check.enabled ? `<button class="btn small" data-act="pause" data-job="${esc(check.id)}">Pause</button>`
+      : `<button class="btn small" data-act="resume" data-job="${esc(check.id)}">Resume</button>`);
+    if (check.enabled) acts.push(`<button class="btn small" data-act="run" data-job="${esc(check.id)}">Check now</button>`);
+  }
+  return `<a class="back" href="#">← All bots</a>
+    <div class="detail-head">${avatar(b)}
+      <div style="min-width:0"><div class="bot-title"><h1>${esc(b.title)}</h1><span class="kind">${esc(KIND[b.kind])}</span>${pill(b.status)}</div>
+        <p class="desc">${b.description ? esc(b.description) : `<span class="muted">Hermes profile ${esc(b.name)}</span>`}</p></div>
+      <div class="actions">${acts.join('')}</div></div>`;
+}
+function scheduleSection(b) {
+  const j = b.jobs[0];
+  if (!j) return `<section class="card section"><h2>Schedule</h2><p class="hint">The Basecamp check is added as soon as the bot's settings and sign-in are in.</p></section>`;
+  return `<section class="card section"><div class="section-head"><div><h2>Basecamp check</h2>
+      <p class="hint" style="margin:0">Reads what's new, drafts replies, posts approval cards, and posts what an approver released.</p></div>
+      <button class="btn small" data-edit-job="${esc(j.id)}">Change schedule</button></div>
+    <dl class="kv"><dt>Runs</dt><dd>${esc(humanSchedule(j))}${j.enabled ? '' : ` <span class="muted">(paused${j.paused_reason ? `: ${esc(j.paused_reason)}` : ''})</span>`}</dd>
+      <dt>Last run</dt><dd>${j.last_run_at ? `${esc(when(j.last_run_at))}${failed(j) ? ' <span class="err-text">· failed</span>' : ' · ok'}` : 'Not run yet'}</dd>
+      ${j.enabled && j.next_run_at ? `<dt>Next run</dt><dd>${esc(when(j.next_run_at))}</dd>` : ''}
+      ${j.runs != null ? `<dt>Runs so far</dt><dd>${esc(j.runs.toLocaleString())}</dd>` : ''}
+      ${failed(j) && j.last_error ? `<dt>Last error</dt><dd class="err-text">${esc(j.last_error)}</dd>` : ''}</dl></section>`;
+}
+function signinSection(b) {
+  const c = b.credentials || {};
+  return `<section class="card section"><h2>Basecamp sign-in</h2>
+    <p class="hint">The bot posts as the Basecamp user it signed in as. Upload the <code>credentials.json</code> bcbot wrote for this bot (on the old computer: <code>~/.config/basecamp-bot/…/credentials.json</code>). Mercury keeps it on the private volume and renews the access token itself.</p>
+    <p style="font-size:13.5px;margin-bottom:12px">${c.present ? `<b>Uploaded.</b> ${c.refreshable ? 'Its access token renews automatically.' : '<span class="err-text">It has no refresh token, so it stops working when the access token expires.</span>'}` : '<span class="err-text">Not uploaded yet.</span>'}</p>
+    <div class="actions"><label class="btn small" style="cursor:pointer">Upload credentials.json<input type="file" id="cred-file" accept=".json,application/json" hidden></label>
+      <button class="btn small" id="check-btn" ${b.ready ? '' : 'disabled'}>Check sign-in</button><span id="check-out" class="small"></span></div></section>`;
+}
+function settingsSection(b) {
+  const s = b.settings;
+  let summary = '<p class="hint">Not added yet.</p>';
+  if (s && s.error) summary = `<p class="err-text small" style="margin-bottom:10px">${esc(s.error)}</p>`;
+  else if (s) {
+    summary = `<dl class="kv"><dt>Posts as</dt><dd>${esc(s.persona || 'the Basecamp user it signed in as')}</dd>
+      <dt>Basecamp account</dt><dd>${esc(s.account_id)}</dd>
+      <dt>Watches</dt><dd>${esc((s.watching || []).join(', ') || 'nothing')}</dd>
+      <dt>Approvals</dt><dd>${s.approval_chat ? `In its approval chat, by ${esc(s.approvers)} approver${s.approvers === 1 ? '' : 's'}` : 'No approval chat'}</dd>
+      <dt>Drafting model</dt><dd>${esc(s.model || 'none')}</dd></dl>
+      ${(s.warnings || []).length ? `<div class="warnings">${s.warnings.map((w) => `<div class="warning">${esc(w)}</div>`).join('')}</div>` : ''}`;
+  }
+  return `<section class="card section"><h2>Settings (config.toml)</h2>
+    <p class="hint">bcbot's settings: what it watches, its approval chat and approvers, voice, company context and model. Mercury points the file paths at the bot's own folder when you save.</p>
+    ${summary}
+    <details style="margin-top:12px" ${b.config ? '' : 'open'}><summary class="small" style="cursor:pointer;font-weight:600">Edit config.toml</summary>
+      <div style="margin-top:10px"><textarea class="text code" id="config-text" spellcheck="false" aria-label="config.toml">${esc(b.config || '')}</textarea>
+      <div class="actions" style="margin-top:10px"><button class="btn primary small" id="config-save">Save settings</button>
+        <label class="btn small" style="cursor:pointer">Load a file<input type="file" id="config-file" accept=".toml,text/plain" hidden></label></div></div></details></section>`;
+}
+function draftsSection(b) {
+  const q = b.queue || { drafts: [] };
+  const items = q.drafts.map((d) => `<div class="item"><div class="item-head"><span><b>#${esc(d.id)}</b> · ${esc(d.project || '')} · ${esc(d.author || '')} <span class="muted">(${esc(d.source || '')})</span></span>
+      <span class="status-chip ${esc(d.status)}">${esc(d.status)}</span></div>
+      <div class="item-body"><span class="muted">They wrote:</span> ${esc(d.excerpt)}</div>
+      <div class="item-body"><span class="muted">Draft:</span> ${esc(d.body)}</div>
+      ${d.posted_url ? `<div class="small" style="margin-top:6px"><a href="${esc(d.posted_url)}" target="_blank" rel="noopener noreferrer">Posted reply</a>${d.note ? ` · ${esc(d.note)}` : ''}</div>` : d.note ? `<div class="small muted" style="margin-top:6px">${esc(d.note)}</div>` : ''}</div>`).join('');
+  return `<section class="card section"><h2>Drafts</h2>
+    <p class="hint">${esc(q.pending)} waiting for approval in Basecamp · ${esc(q.waiting)} new item${q.waiting === 1 ? '' : 's'} not drafted yet.</p>
+    <div class="list">${items || '<p class="muted small">No drafts yet.</p>'}</div></section>`;
+}
+function activityText(a) {
+  const n = a.new || {};
+  const parts = Object.entries(n).filter(([, v]) => v).map(([k, v]) => `${v} new ${k}${v === 1 ? '' : k.endsWith('s') ? '' : 's'}`);
+  if (a.drafted) parts.push(`${a.drafted} drafted`);
+  if (a.requested) parts.push(`${a.requested} sent for approval`);
+  if (a.decisions) parts.push(`${a.decisions} approval${a.decisions === 1 ? '' : 's'} acted on`);
+  return parts.join(' · ');
+}
+function activitySection(b) {
+  const items = (b.activity || []).map((a) => `<div class="item${a.error ? ' error' : ''}"><div class="item-head"><b>${esc(when(a.at))}</b>
+      <span class="small ${a.error ? 'err-text' : 'muted'}">${esc(a.error ? 'Check failed' : activityText(a) || 'Notes')}</span></div>
+      ${a.error ? `<div class="item-body err-text">${esc(a.error)}</div>` : ''}
+      ${(a.notes || []).length ? `<div class="item-body muted small">${esc(a.notes.join('\n'))}</div>` : ''}</div>`).join('');
+  return `<section class="card section"><h2>Activity</h2><p class="hint">Checks that found or did something, newest first. Quiet checks aren't listed.</p>
+    <div class="list">${items || '<p class="muted small">Nothing yet.</p>'}</div></section>`;
+}
+function taskCard(b, j) {
+  const runs = (b.runs || {})[j.id] || [];
+  const latest = runs[0];
+  return `<div class="task"><div class="task-head"><div><h3>${esc(j.title)}</h3>
+      <div class="job-line" style="margin-top:4px">${esc(humanSchedule(j))}<span class="sep">·</span>${j.enabled ? (j.next_run_at ? `next ${esc(when(j.next_run_at))}` : 'scheduled') : 'paused'}
+      ${j.last_run_at ? `<span class="sep">·</span>last run ${esc(when(j.last_run_at))}${failed(j) ? ' <span class="err-text">· failed</span>' : ''}` : ''}</div></div>
+      <div class="actions">${j.enabled ? `<button class="btn small" data-act="run" data-job="${esc(j.id)}">Run now</button><button class="btn small" data-act="pause" data-job="${esc(j.id)}">Pause</button>`
+        : `<button class="btn small" data-act="resume" data-job="${esc(j.id)}">Resume</button>`}
+        <button class="btn small" data-edit-job="${esc(j.id)}">Edit</button><button class="btn small danger" data-delete-job="${esc(j.id)}">Delete</button></div></div>
+    <div class="prompt">${esc(j.prompt)}</div>
+    ${failed(j) && j.last_error ? `<div class="item error"><div class="item-body err-text">${esc(j.last_error)}</div></div>` : ''}
+    ${latest ? `<details class="result" open><summary>Latest result · ${esc(latest.at)} ${esc(tzShort)}</summary><div class="answer">${md(latest.text)}</div>
+      ${latest.truncated ? '<p class="muted small">Cut short; the full text is on the Hermes dashboard.</p>' : ''}</details>
+      ${runs.length > 1 ? `<details class="result"><summary>Earlier results</summary>${runs.slice(1).map((r) => `<div style="margin-top:10px"><p class="small muted">${esc(r.at)} ${esc(tzShort)}</p><div class="answer">${md(r.text)}</div></div>`).join('')}</details>` : ''}`
+      : '<p class="muted small">No results yet.</p>'}</div>`;
+}
+function tasksSection(b) {
+  return `<section class="card section"><div class="section-head"><div><h2>Tasks</h2>
+      <p class="hint" style="margin:0">Each task runs on its own schedule as a separate run of the bot, with no memory of earlier runs.</p></div>
+      <button class="btn primary small" id="add-task">＋ Add task</button></div>
+    <div class="list">${b.jobs.map((j) => taskCard(b, j)).join('') || '<p class="muted small">No tasks yet.</p>'}</div></section>`;
+}
+function aboutSection(b) {
+  return `<section class="card section"><h2>About</h2>
+    <div class="row"><label class="field">Name<input class="text" id="about-title" maxlength="80" value="${esc(b.title)}"></label>
+      <label class="field">Description<input class="text" id="about-desc" maxlength="300" value="${esc(b.description)}"></label></div>
+    ${b.kind === 'task' ? `<label class="field">Instructions <small>who the bot is and what it should care about; part of every run</small>
+      <textarea class="text" id="about-instructions" maxlength="12000" style="min-height:150px">${esc(b.instructions)}</textarea></label>` : ''}
+    <div class="actions"><button class="btn primary small" id="about-save">Save</button></div></section>`;
+}
+function dangerSection(b) {
+  return `<section class="card section"><div class="danger-zone"><div><h2>Delete this bot</h2>
+      <p class="hint" style="margin:0">Removes its scheduled jobs, its Hermes profile and ${b.kind === 'basecamp' ? 'its Basecamp sign-in, settings and history' : 'its saved results'}.</p></div>
+      <button class="btn danger small" id="delete-bot">Delete bot</button></div></section>`;
+}
+// The live parts (status, schedule, results) re-render on every refresh; the forms only on first open.
+function renderDetail(first) {
+  const b = S.detail;
+  if (!b) { page.innerHTML = `${banner()}<a class="back" href="#">← All bots</a><p class="muted">Loading…</p>`; return; }
+  if (first || !$('live')) {
+    // A Basecamp bot still being set up shows its sign-in and settings first.
+    page.innerHTML = b.kind === 'basecamp' && !b.ready
+      ? `${banner()}<div id="head"></div><div id="forms"></div><div id="live"></div>`
+      : `${banner()}<div id="head"></div><div id="live"></div><div id="forms"></div>`;
+    $('forms').innerHTML = b.kind === 'basecamp' ? signinSection(b) + settingsSection(b) + aboutSection(b) + dangerSection(b)
+      : aboutSection(b) + dangerSection(b);
+    bindForms(b);
+  } else {
+    const notes = page.querySelector('.notice, .flash');
+    if (notes) notes.remove();
+    if (S.error || S.flash) page.insertAdjacentHTML('afterbegin', banner());
+  }
+  $('head').innerHTML = headHTML(b);
+  $('live').innerHTML = b.kind === 'basecamp' ? scheduleSection(b) + draftsSection(b) + activitySection(b) : tasksSection(b);
+  if (b.kind === 'basecamp' && !first) {  // the sign-in line follows the latest state too
+    const check = $('check-btn');
+    if (check) check.disabled = !b.ready;
+  }
+  const add = $('add-task');
+  if (add) add.addEventListener('click', () => openTask(null));
+}
+
+// ── actions ──────────────────────────────────────────────────────────────────
+function say(flash, error) {
+  S.flash = flash || ''; S.error = error || '';
+  render(false);
+  if (flash) setTimeout(() => { if (S.flash === flash) { S.flash = ''; render(false); } }, 5000);
+}
+async function guarded(btn, work, done) {
+  if (btn) btn.disabled = true;
+  try { await work(); if (done) say(done); }
+  catch (e) { say('', e.message); }
+  finally { if (btn && btn.isConnected) btn.disabled = false; }
+}
+async function reloadDetail() {
+  const name = current();
+  if (!name) return;
+  S.detail = await api('GET', B(name));
+}
+page.addEventListener('click', async (ev) => {
+  const t = ev.target.closest('button');
+  if (!t || !S.detail) return;
+  const name = S.detail.name;
+  if (t.dataset.act) {
+    const label = { pause: 'Paused.', resume: 'Resumed.', run: 'It will run within a minute.' }[t.dataset.act];
+    await guarded(t, async () => { await api('POST', `${B(name)}/jobs/${encodeURIComponent(t.dataset.job)}/${t.dataset.act}`, {}); await reloadDetail(); }, label);
+  } else if (t.dataset.editJob) {
+    openTask(S.detail.jobs.find((j) => j.id === t.dataset.editJob));
+  } else if (t.dataset.deleteJob) {
+    const j = S.detail.jobs.find((x) => x.id === t.dataset.deleteJob);
+    if (!j || !confirm(`Delete the task "${j.title}"? Its schedule and results are removed.`)) return;
+    await guarded(t, async () => { await api('DELETE', `${B(name)}/jobs/${encodeURIComponent(j.id)}`); await reloadDetail(); }, 'Task deleted.');
+  }
+});
+function readFile(input) {
+  return new Promise((resolve, reject) => {
+    const f = input.files && input.files[0];
+    if (!f) return reject(new Error('No file chosen.'));
+    if (f.size > 64000) return reject(new Error('That file is too large.'));
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(new Error('The file could not be read.'));
+    r.readAsText(f);
+  });
+}
+function bindForms(b) {
+  const name = b.name;
+  const save = $('about-save');
+  if (save) save.addEventListener('click', () => guarded(save, async () => {
+    const body = { title: $('about-title').value, description: $('about-desc').value };
+    if ($('about-instructions')) body.instructions = $('about-instructions').value;
+    S.detail = await api('PATCH', B(name), body);
+  }, 'Saved.'));
+  const del = $('delete-bot');
+  if (del) del.addEventListener('click', () => {
+    if (!confirm(`Delete ${b.title}? This removes its jobs, its Hermes profile and its files. It can't be undone.`)) return;
+    guarded(del, async () => { await api('DELETE', B(name)); location.hash = ''; S.flash = `${b.title} was deleted.`; });
+  });
+  const cfgSave = $('config-save');
+  if (cfgSave) cfgSave.addEventListener('click', () => guarded(cfgSave, async () => {
+    S.detail = await api('PUT', `${B(name)}/basecamp/config`, { config: $('config-text').value });
+    $('forms').innerHTML = signinSection(S.detail) + settingsSection(S.detail) + aboutSection(S.detail) + dangerSection(S.detail);
+    bindForms(S.detail);
+  }, 'Settings saved.'));
+  const cfgFile = $('config-file');
+  if (cfgFile) cfgFile.addEventListener('change', async () => {
+    try { $('config-text').value = await readFile(cfgFile); say('Loaded. Review it, then save.'); }
+    catch (e) { say('', e.message); }
+    cfgFile.value = '';
+  });
+  const credFile = $('cred-file');
+  if (credFile) credFile.addEventListener('change', async () => {
+    try {
+      const text = await readFile(credFile);
+      try { JSON.parse(text); } catch (e) { throw new Error("That isn't a credentials.json file (it isn't JSON)."); }
+      S.detail = await request('PUT', `${B(name)}/basecamp/credentials`, text, true);
+      $('forms').innerHTML = signinSection(S.detail) + settingsSection(S.detail) + aboutSection(S.detail) + dangerSection(S.detail);
+      bindForms(S.detail);
+      say('Sign-in uploaded. Use "Check sign-in" to confirm it works.');
+    } catch (e) { say('', e.message); }
+    credFile.value = '';
+  });
+  const check = $('check-btn');
+  if (check) check.addEventListener('click', async () => {
+    const out = $('check-out');
+    out.className = 'small muted'; out.textContent = 'Checking…';
+    check.disabled = true;
+    try {
+      const who = await api('POST', `${B(name)}/basecamp/check`, {});
+      out.className = 'small'; out.style.color = 'var(--ok)';
+      out.textContent = `Signed in as ${who.name}${who.email ? ` (${who.email})` : ''} in Basecamp account ${who.account_id}.`;
+    } catch (e) { out.className = 'small err-text'; out.style.color = ''; out.textContent = e.message; }
+    finally { check.disabled = false; }
+  });
+}
+
+// ── dialogs ──────────────────────────────────────────────────────────────────
+document.querySelectorAll('dialog [data-close]').forEach((x) => x.addEventListener('click', () => x.closest('dialog').close()));
+const slug = (t) => { let s = String(t).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); if (s && !/^[a-z]/.test(s)) s = 'bot-' + s; return s.slice(0, 40).replace(/-+$/, ''); };
+function openNew() {
+  const f = $('new-form');
+  f.reset();
+  f.dataset.nameTouched = '';
+  $('new-err').hidden = true;
+  renderPicker($('new-sched'), pickerFor(null));
+  syncKind();
+  $('new-dialog').showModal();
+  f.elements.title.focus();
+}
+function syncKind() {
+  const kind = $('new-form').elements.kind.value;
+  document.querySelectorAll('#new-form [data-kind]').forEach((el) => { el.hidden = el.dataset.kind !== kind; });
+}
+$('new-form').addEventListener('change', (e) => { if (e.target.name === 'kind') syncKind(); });
+$('new-form').elements.title.addEventListener('input', () => { const f = $('new-form'); if (!f.dataset.nameTouched) f.elements.name.value = slug(f.elements.title.value); });
+$('new-form').elements.name.addEventListener('input', () => { $('new-form').dataset.nameTouched = '1'; });
+$('new-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  const body = { kind: f.kind.value, title: f.title.value, name: f.name.value.trim() || slug(f.title.value), description: f.description.value };
+  if (body.kind === 'task') {
+    body.instructions = f.instructions.value;
+    if (f.task_title.value.trim() || f.task_prompt.value.trim()) {
+      body.task = { title: f.task_title.value, prompt: f.task_prompt.value, schedule: readPicker($('new-sched')) };
+    }
+  }
+  const btn = $('new-submit');
+  btn.disabled = true; $('new-err').hidden = true;
+  try {
+    const bot = await api('POST', '/bots/api/bots', body);
+    $('new-dialog').close();
+    S.detail = bot; S.flash = bot.kind === 'basecamp' ? 'Bot created. Next: add its settings and sign-in below.' : 'Bot created.';
+    location.hash = bot.name;
+  } catch (err) { $('new-err').textContent = err.message; $('new-err').hidden = false; }
+  finally { btn.disabled = false; }
+});
+function openTask(job) {
+  const f = $('task-form');
+  const isScript = job && job.no_agent;
+  f.dataset.job = job ? job.id : '';
+  $('task-title').textContent = job ? (isScript ? `Schedule: ${job.title}` : `Edit: ${job.title}`) : 'Add a task';
+  f.querySelectorAll('[data-agent]').forEach((el) => { el.hidden = !!isScript; });
+  f.elements.title.value = job ? job.title : '';
+  f.elements.prompt.value = job ? job.prompt : '';
+  f.querySelector('.tz-note').textContent = `(${tzShort})`;
+  renderPicker($('task-sched'), pickerFor(job));
+  $('task-err').hidden = true;
+  $('task-dialog').showModal();
+}
+$('task-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const name = S.detail.name;
+  const jobId = f.dataset.job;
+  const job = S.detail.jobs.find((j) => j.id === jobId);
+  const body = { schedule: readPicker($('task-sched')) };
+  if (!(job && job.no_agent)) { body.title = f.elements.title.value; body.prompt = f.elements.prompt.value; }
+  const btn = $('task-submit');
+  btn.disabled = true; $('task-err').hidden = true;
+  try {
+    if (jobId) await api('PATCH', `${B(name)}/jobs/${encodeURIComponent(jobId)}`, body);
+    else await api('POST', `${B(name)}/tasks`, body);
+    $('task-dialog').close();
+    await reloadDetail();
+    say(jobId ? 'Saved.' : 'Task added.');
+  } catch (err) { $('task-err').textContent = err.message; $('task-err').hidden = false; }
+  finally { btn.disabled = false; }
+});
+
+// ── routing + refresh ────────────────────────────────────────────────────────
+const current = () => decodeURIComponent(location.hash.replace(/^#/, ''));
+function render(first) { if (current()) renderDetail(first); else renderList(); }
+async function refresh(first) {
+  const name = current();
+  try {
+    if (name) S.detail = await api('GET', B(name));
+    else S.overview = await api('GET', '/bots/api/bots');
+    if (first) S.error = '';
+  } catch (e) {
+    if (name && e.status === 404) { location.hash = ''; return; }
+    S.error = e.message;
+  }
+  if (current() === name) render(first);
+}
+window.addEventListener('hashchange', () => {
+  if (!current() || (S.detail && S.detail.name !== current())) S.detail = null;
+  render(true);
+  refresh(true);
+  window.scrollTo(0, 0);
+});
+clearInterval(S.timer);
+S.timer = setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) refresh(false); }, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(false); });
+
+$('theme-btn').addEventListener('click', () => {
+  const dark = document.documentElement.getAttribute('data-theme') !== 'dark';
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  try { localStorage.setItem('mercury.theme', dark ? 'dark' : 'light'); } catch (e) {}
+});
+
+render(true);
+refresh(true);
+})();
+</script>
+</body>
+</html>

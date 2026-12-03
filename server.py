@@ -2065,13 +2065,29 @@ def _configure_surus_agent(name: str) -> None:
     except (OSError, ValueError, ImportError) as exc:  # cosmetic: never block the agent
         print(f"[brand] could not apply Surus styles to the {name} profile: {exc}", flush=True)
 
-    # Keys: the profile's own API server key, and an OpenRouter key (Hermes never
-    # shares credentials across profiles). A working key set in the agent itself
-    # is kept; otherwise the Setup key is copied, and a copied key follows Setup
-    # when the key there is replaced. This runs at startup and again after every
-    # Setup save (refresh_surus_agents). A placeholder such as the template's
-    # "sk-or-..." is never copied, and one already in the agent is removed,
-    # because OpenRouter answers it with "Missing Authentication header".
+    key_source = _sync_profile_keys(name)
+    surus_agents_status["agents"].setdefault(name, {})["openrouter_key"] = key_source
+    print(f"[agents] {name}: OpenRouter key = {key_source}", flush=True)
+
+    config_path = home / "config.yaml"
+    config = _read_config_for_write(config_path)
+    before = json.dumps(config, sort_keys=True, default=str)
+    _apply_managed_profile_config(config, toolsets=SURUS_AGENT_TOOLSETS[name], platforms=SURUS_AGENT_PLATFORMS,
+                                  workdir=workdir)
+    if json.dumps(config, sort_keys=True, default=str) != before:
+        _write_config_atomic(config_path, config)
+
+
+def _sync_profile_keys(name: str) -> str:
+    """Keys for a profile Mercury manages (the agents and the bots): its own API
+    server key, and an OpenRouter key (Hermes never shares credentials across
+    profiles). A working key set in the profile itself is kept; otherwise the
+    Setup key is copied, and a copied key follows Setup when the key there is
+    replaced. This runs at startup and again after every Setup save. A
+    placeholder such as the template's "sk-or-..." is never copied, and one
+    already in the profile is removed, because OpenRouter answers it with
+    "Missing Authentication header". Returns where the OpenRouter key came from."""
+    home = surus_agent_home(name)
     env_path = home / ".env"
     env = read_env(env_path)
     wanted = dict(env)
@@ -2091,14 +2107,17 @@ def _configure_surus_agent(name: str) -> None:
     else:
         wanted.pop("OPENROUTER_API_KEY", None)
         key_source = "none: set an OpenRouter key in Setup"
-    surus_agents_status["agents"].setdefault(name, {})["openrouter_key"] = key_source
-    print(f"[agents] {name}: OpenRouter key = {key_source}", flush=True)
     if wanted != env:
         write_env(env_path, wanted)
+    return key_source
 
-    config_path = home / "config.yaml"
-    config = _read_config_for_write(config_path)
-    before = json.dumps(config, sort_keys=True, default=str)
+
+def _apply_managed_profile_config(config: dict, *, toolsets: list[str], platforms: tuple[str, ...],
+                                  workdir: Path, plugin: bool = True) -> None:
+    """The settings Mercury pins on a profile it manages (agents and bots), in place:
+    Mercury's model over plain OpenRouter, only the given toolsets on the given
+    platforms and never the blocked ones, no memory, the Surus Databricks plugin,
+    and an empty working directory."""
     model = config.get("model") if isinstance(config.get("model"), dict) else {}
     # Plain OpenRouter: an endpoint or key left in the model block by an earlier
     # setup in the agent would override the .env key, so drop them.
@@ -2107,8 +2126,8 @@ def _configure_surus_agent(name: str) -> None:
     model.update({"provider": "openrouter", "default": surus_agent_model()})
     config["model"] = model
     platform_toolsets = config.get("platform_toolsets") if isinstance(config.get("platform_toolsets"), dict) else {}
-    for platform in SURUS_AGENT_PLATFORMS:
-        platform_toolsets[platform] = list(SURUS_AGENT_TOOLSETS[name])
+    for platform in platforms:
+        platform_toolsets[platform] = list(toolsets)
     config["platform_toolsets"] = platform_toolsets
     agent_cfg = config.get("agent") if isinstance(config.get("agent"), dict) else {}
     agent_cfg["disabled_toolsets"] = list(SURUS_AGENT_BLOCKED_TOOLSETS)
@@ -2116,17 +2135,16 @@ def _configure_surus_agent(name: str) -> None:
     memory = config.get("memory") if isinstance(config.get("memory"), dict) else {}
     memory.update({"memory_enabled": False, "user_profile_enabled": False})
     config["memory"] = memory
-    plugins = config.get("plugins") if isinstance(config.get("plugins"), dict) else {}
-    enabled = [p for p in (plugins.get("enabled") or []) if isinstance(p, str)]
-    if SURUS_PLUGIN_NAME not in enabled:
-        enabled.append(SURUS_PLUGIN_NAME)
-    plugins["enabled"] = enabled
-    config["plugins"] = plugins
+    if plugin:
+        plugins = config.get("plugins") if isinstance(config.get("plugins"), dict) else {}
+        enabled = [p for p in (plugins.get("enabled") or []) if isinstance(p, str)]
+        if SURUS_PLUGIN_NAME not in enabled:
+            enabled.append(SURUS_PLUGIN_NAME)
+        plugins["enabled"] = enabled
+        config["plugins"] = plugins
     terminal = config.get("terminal") if isinstance(config.get("terminal"), dict) else {}
     terminal["cwd"] = str(workdir)
     config["terminal"] = terminal
-    if json.dumps(config, sort_keys=True, default=str) != before:
-        _write_config_atomic(config_path, config)
 
 
 async def provision_surus_agents() -> None:
@@ -2161,10 +2179,94 @@ async def provision_surus_agents() -> None:
 
 
 async def refresh_surus_agents() -> None:
-    """Re-apply the agents' settings after a Setup save or restart, so an
-    OpenRouter key entered in Setup reaches them without a redeploy."""
+    """Re-apply the agents' (and bots') settings after a Setup save or restart, so
+    an OpenRouter key entered in Setup reaches them without a redeploy."""
     async with cfg_lock:
         await provision_surus_agents()
+        await provision_bots()
+
+
+# ── Bots (see mercury_bots.py) ────────────────────────────────────────────────
+# Each bot is a Hermes profile like the agents, with the same blocked toolsets and
+# no memory. AI task bots get the staff chat's Databricks tools on every platform
+# they run on (cron for their scheduled tasks); Basecamp bots run a script and need
+# no tools. Bot schedules ("every day at 9am") are in BOTS_TIMEZONE (Central by
+# default), and a Basecamp check may run up to 30 minutes (bcbot drafts up to ten
+# items a check, each model call capped at two minutes).
+BOT_TOOLSETS = {"task": ["surus_databricks"], "basecamp": []}
+BOT_PLATFORMS = ("cron", "api_server", "cli")
+BOT_SCRIPT_TIMEOUT_S = 1800
+BOT_OUTPUT_RETENTION = 200
+BOTS_SRC = Path(__file__).parent / "bots"
+
+
+def bots_timezone() -> str:
+    from zoneinfo import ZoneInfo
+    default = "America/Chicago"
+    name = os.environ.get("BOTS_TIMEZONE", "").strip() or default
+    if name != default:
+        try:
+            ZoneInfo(name)
+        except Exception:
+            print(f"[bots] BOTS_TIMEZONE={name!r} is not a time zone; using {default}", flush=True)
+            name = default
+    return name
+
+
+def _configure_bot_profile(bot: dict, soul: str) -> None:
+    name, kind = bot["name"], bot["kind"]
+    home = surus_agent_home(name)
+    soul_path = home / "SOUL.md"
+    if not soul_path.is_file() or soul_path.read_text(encoding="utf-8") != soul:
+        _atomic_write_text(soul_path, soul)
+    if kind == "task":
+        _sync_tree(SURUS_PLUGIN_SRC, home / "plugins" / SURUS_PLUGIN_NAME)
+    workdir = MERCURY_DIR / "bots" / name / "work"
+    workdir.mkdir(parents=True, exist_ok=True)
+    try:
+        apply_surus_hermes_styles(home)
+    except (OSError, ValueError, ImportError) as exc:  # cosmetic: never block the bot
+        print(f"[brand] could not apply Surus styles to the {name} profile: {exc}", flush=True)
+    key_source = _sync_profile_keys(name)
+    config_path = home / "config.yaml"
+    config = _read_config_for_write(config_path)
+    before = json.dumps(config, sort_keys=True, default=str)
+    _apply_managed_profile_config(config, toolsets=BOT_TOOLSETS[kind], platforms=BOT_PLATFORMS, workdir=workdir,
+                                  plugin=kind == "task")
+    config["timezone"] = bots_timezone()
+    cron = config.get("cron") if isinstance(config.get("cron"), dict) else {}
+    cron.update({"script_timeout_seconds": BOT_SCRIPT_TIMEOUT_S, "output_retention": BOT_OUTPUT_RETENTION})
+    config["cron"] = cron
+    if json.dumps(config, sort_keys=True, default=str) != before:
+        _write_config_atomic(config_path, config)
+    print(f"[bots] {name}: OpenRouter key = {key_source}", flush=True)
+
+
+async def provision_bot_profile(bot: dict, soul: str) -> None:
+    """Create the bot's Hermes profile if it's new, then pin its settings."""
+    name = bot["name"]
+    if not (surus_agent_home(name) / "config.yaml").is_file():
+        rc, out = await _run_hermes_cli("profile", "create", name, "--no-alias", "--no-skills", timeout=180)
+        if rc != 0:
+            raise RuntimeError(f"hermes profile create {name} failed: {out.strip()[-300:]}")
+        print(f"[bots] created the {name} profile", flush=True)
+    _configure_bot_profile(bot, soul)
+
+
+async def remove_bot_profile(name: str) -> None:
+    if not surus_agent_home(name).exists():
+        return
+    rc, out = await _run_hermes_cli("profile", "delete", name, "--yes", timeout=180)
+    if rc != 0:
+        raise RuntimeError(f"hermes profile delete {name} failed: {out.strip()[-300:]}")
+    print(f"[bots] deleted the {name} profile", flush=True)
+
+
+async def provision_bots() -> None:
+    """Re-assert every bot's profile, before the gateway starts and after Setup saves."""
+    ready = await BOTS.ensure_all()
+    if ready:
+        print(f"[bots] ready: {', '.join(ready)}", flush=True)
 
 
 LOGIN_PAGE_HTML = """<!DOCTYPE html>
@@ -2294,6 +2396,7 @@ if _APP_DIR not in sys.path:
 
 from mercury_chat import AskAPI, AskDeps, ChatStore, HermesAgentAPI, RunManager  # noqa: E402
 from mercury_match_index import MatchIndexMaintainer, settings as match_index_settings  # noqa: E402
+from mercury_bots import BotManager, BotsAPI, BotsDeps  # noqa: E402
 
 ASK_PAGE_FILE = Path(__file__).parent / "templates" / "ask.html"
 ASK_PASSWORD_ADMIN_EMAIL = "admin"  # the emergency username/password login has no email
@@ -2495,6 +2598,36 @@ ASK = AskAPI(AskDeps(identity=ask_identity, agents=ask_agents_for, store=ask_sto
                      upload_dir=MERCURY_DIR / "uploads", upload_max_bytes=_ask_upload_max_bytes(),
                      jobs_dir=MERCURY_DIR / "voter-profiler" / "jobs", match_index=ask_match_index))
 
+# Bots: Hermes profiles that run scheduled jobs on their own (mercury_bots.py); admins
+# manage them at /bots.
+async def _bots_dashboard(method: str, path: str, params: dict | None = None, body: dict | None = None):
+    return await hermes_dashboard_json(method, path, params, body)  # defined further down
+
+
+BOTS = BotManager(BotsDeps(
+    root=MERCURY_DIR / "bots", hermes_home=Path(HERMES_HOME), bots_src=BOTS_SRC,
+    templates=SURUS_AGENTS_DIR / "bots", data_reference=SURUS_AGENTS_DIR / "staff" / "prompt.txt",
+    dashboard=_bots_dashboard, provision=provision_bot_profile, remove_profile=remove_bot_profile,
+    timezone=bots_timezone()))
+BOTS_API = BotsAPI(BOTS, ask_identity)
+BOTS_PAGE_FILE = Path(__file__).parent / "templates" / "bots.html"
+_bots_jobs_task: asyncio.Task | None = None
+
+
+async def _schedule_bot_jobs(attempts: int = 12, every_s: float = 10.0) -> None:
+    """After the dashboard starts: make sure every Basecamp bot has its check job."""
+    for _ in range(attempts):
+        try:
+            status, _payload = await hermes_dashboard_json("GET", "/api/cron/jobs", {"profile": "all"})
+        except httpx.RequestError:
+            status = 0
+        if status == 200:
+            await BOTS.ensure_jobs()
+            return
+        await asyncio.sleep(every_s)
+    print("[bots] the Hermes dashboard never answered; Basecamp bots without a check job get one "
+          "when their settings are saved", flush=True)
+
 
 def _script_json(value) -> str:
     """JSON that is safe inside a <script> element."""
@@ -2508,7 +2641,8 @@ async def page_ask(request: Request) -> Response:
     if user is None:
         return guard(request)
     shown = "Admin (password login)" if user["email"] == ASK_PASSWORD_ADMIN_EMAIL else user["email"]
-    admin_links = ('<button class="top-link" id="ops-btn" type="button" aria-haspopup="dialog">Match index</button>'
+    admin_links = ('<a class="top-link" href="/bots">Bots</a>'
+                   '<button class="top-link" id="ops-btn" type="button" aria-haspopup="dialog">Match index</button>'
                    '<a class="top-link" href="/setup">Open Setup</a>'
                    '<a class="top-link" href="/?force=1">Hermes dashboard</a>' if user["admin"] else "")
     html = (ASK_PAGE_FILE.read_text(encoding="utf-8")
@@ -2516,6 +2650,20 @@ async def page_ask(request: Request) -> Response:
                                                     "admin": user["admin"]}))
             .replace("__EMAIL__", _html_escape(shown))
             .replace("__ADMIN_LINKS__", admin_links))
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+async def page_bots(request: Request) -> Response:
+    """GET /bots — the bots admins manage (staff go back to the chat)."""
+    user = ask_identity(request)
+    if user is None:
+        return guard(request)
+    if not user["admin"]:
+        return RedirectResponse("/ask", status_code=302)
+    shown = "Admin (password login)" if user["email"] == ASK_PASSWORD_ADMIN_EMAIL else user["email"]
+    html = (BOTS_PAGE_FILE.read_text(encoding="utf-8")
+            .replace("__BOOT_JSON__", _script_json({"email": user["email"], "timezone": BOTS.d.timezone}))
+            .replace("__EMAIL__", _html_escape(shown)))
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
@@ -3115,6 +3263,35 @@ async def _get_hermes_session_token() -> str:
         return ""
     match = _HERMES_SESSION_TOKEN_RE.search(resp.text)
     return match.group(1) if match else ""
+
+
+async def hermes_dashboard_json(method: str, path: str, params: dict | None = None,
+                                body: dict | None = None, timeout: float = 30.0) -> tuple[int, object]:
+    """One server-to-server JSON call to the Hermes dashboard's API on loopback, signed
+    in the same way as set_active_model_via_hermes: the scraped session token for an
+    ungated dashboard, our HermesSession cookies for a gated one (re-logging in once
+    on a 401). Returns (HTTP status, parsed JSON or {"detail": text}); raises
+    httpx.RequestError when the dashboard doesn't answer."""
+    client = get_http_client()
+    token = await _get_hermes_session_token()
+
+    async def send(session: dict[str, str]) -> httpx.Response:
+        headers = {_SESSION_TOKEN_HEADER: token} if token else {}
+        if session:
+            headers["cookie"] = "; ".join(f"{k}={v}" for k, v in session.items())
+        return await client.request(method, f"{HERMES_DASHBOARD_URL}{path}", params=params, json=body,
+                                    headers=headers, timeout=httpx.Timeout(timeout))
+
+    generation, session = hermes_session.snapshot()
+    resp = await send(session)
+    if resp.status_code == 401 and await hermes_session.refresh(generation):
+        _, session = hermes_session.snapshot()
+        resp = await send(session)
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = {"detail": resp.text[:300]}
+    return resp.status_code, payload
 
 
 async def set_active_model_via_hermes(
@@ -5659,10 +5836,14 @@ async def _initialize_hermes(mode: str = "startup"):
                     print(f"[brand] could not apply Surus styles: {exc}", flush=True)
                 # Before the gateway starts, so its multiplexer serves the profiles.
                 await provision_surus_agents()
+                await provision_bots()
                 if pending:
                     _write_restore_state(None)
             if await dash.start() is False:
                 raise RuntimeError("Dashboard could not start. Check deployment logs.")
+            global _bots_jobs_task
+            if _bots_jobs_task is None or _bots_jobs_task.done():
+                _bots_jobs_task = asyncio.create_task(_schedule_bot_jobs())
             if is_config_complete():
                 if await gw.start() is False:
                     raise RuntimeError("Gateway could not start. Check Logs.")
@@ -5696,6 +5877,9 @@ async def lifespan(app):
         if _preparation_task is not None:
             _preparation_task.cancel()
             await asyncio.gather(_preparation_task, return_exceptions=True)
+        if _bots_jobs_task is not None:
+            _bots_jobs_task.cancel()
+            await asyncio.gather(_bots_jobs_task, return_exceptions=True)
         if _manual_backup_task is not None:
             _manual_backup_task.cancel()
             await asyncio.gather(_manual_backup_task, return_exceptions=True)
@@ -5933,6 +6117,8 @@ routes = [
     Route("/setup/brand/{name}",                route_brand_asset,   methods=["GET", "HEAD"]),
     Route("/ask",                               page_ask,            methods=["GET"]),
     *ASK.routes(),
+    Route("/bots",                              page_bots,           methods=["GET"]),
+    *BOTS_API.routes(),
     Route("/setup/login",                       page_login,          methods=["GET"]),
     Route("/setup/login",                       login_post,          methods=["POST"]),
     Route("/setup",                             page_index),
