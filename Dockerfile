@@ -118,6 +118,7 @@ COPY mercury_chat.py /app/mercury_chat.py
 COPY mercury_match_index.py /app/mercury_match_index.py
 COPY mercury_bots.py /app/mercury_bots.py
 COPY mercury_signal.py /app/mercury_signal.py
+COPY mercury_bot_ops.py /app/mercury_bot_ops.py
 COPY bots/ /app/bots/
 COPY template_helpers/ /app/template_helpers/
 COPY templates/ /app/templates/

@@ -95,7 +95,7 @@ class SurusAgentTests(unittest.IsolatedAsyncioTestCase):
         await server.provision_surus_agents()
         self.assertEqual([c[0] for c in self.created], ["staff", "optimizer"])
         self.assertEqual(self.created[0][1], ("--no-alias", "--no-skills"))
-        for name, toolsets in (("staff", ["surus_databricks", "surus_profiler"]),
+        for name, toolsets in (("staff", ["surus_databricks", "surus_profiler", "surus_bots"]),
                                ("optimizer", ["surus_databricks", "surus_optimizer"])):
             home = self.home / "profiles" / name
             soul = (home / "SOUL.md").read_text(encoding="utf-8")
@@ -376,6 +376,10 @@ class SurusAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(env["API_SERVER_KEY"]), 32)
         self.assertTrue(env["MERCURY_DIR"].endswith(".mercury"))
         self.assertEqual(env["GATEWAY_MULTIPLEX_PROFILES"], "true")  # /p/<profile>/ for the /ask chat
+        # The bot tools call Mercury back on loopback with a token kept on the volume.
+        self.assertEqual(env["MERCURY_INTERNAL_URL"], "http://127.0.0.1:8080")
+        self.assertEqual(env["MERCURY_INTERNAL_TOKEN"], (self.home.parent / ".mercury" / "internal_token")
+                         .read_text(encoding="utf-8").strip())
         off = self._hermes_env(self.load())
         self.assertNotIn("API_SERVER_ENABLED", off)
         self.assertIn("MERCURY_DIR", off)

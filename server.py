@@ -967,6 +967,9 @@ def build_hermes_env() -> dict[str, str]:
                   "set the real value or remove the variable", flush=True)
     # The Surus Databricks plugin reads Mercury's chat records and drops log rows here.
     env["MERCURY_DIR"] = str(MERCURY_DIR)
+    # Its bot tools call Mercury back on loopback with this token (mercury_bot_ops.py).
+    env["MERCURY_INTERNAL_URL"] = f"http://127.0.0.1:{os.environ.get('PORT', '').strip() or '8080'}"
+    env["MERCURY_INTERNAL_TOKEN"] = mercury_internal_token()
     if surus_agents_configured():
         # The default profile's API server is the one loopback listener the
         # multiplexing gateway serves /p/<profile>/ on (see provision_surus_agents).
@@ -1659,7 +1662,8 @@ _ALLOWLIST_ENV_NAMES = ("ALLOWED_EMAIL_DOMAIN", "ALLOWED_EMAIL_DOMAINS",
                         "GOOGLE_WORKSPACE_DOMAIN", "ALLOWED_EMAILS")
 # Reachable without Google sign-in: Railway's health check, the emergency
 # username/password login and its brand assets, and logout.
-GOOGLE_PUBLIC_PREFIXES = ("/health", "/setup/login", "/setup/brand/", "/logout", "/login")
+# /internal/ is the loopback API the agents' tools call, with its own token (see mercury_bot_ops.py).
+GOOGLE_PUBLIC_PREFIXES = ("/health", "/setup/login", "/setup/brand/", "/logout", "/login", "/internal/")
 # Secrets the Hermes subprocesses never need (see build_hermes_env).
 MERCURY_PRIVATE_ENV_KEYS = ("GOOGLE_CLIENT_SECRET", "SESSION_SECRET")
 
@@ -1895,7 +1899,8 @@ def apply_surus_hermes_styles(home: Path | None = None) -> None:
 # every start, but only once Databricks is configured (DATABRICKS_HOST plus a
 # token or service principal), so nothing changes before then.
 SURUS_AGENT_TOOLSETS = {
-    "staff": ["surus_databricks", "surus_profiler"],   # surus_profiler: the voter profiler
+    # surus_profiler: the voter profiler; surus_bots: Mercury's bots, for admins (Mercury checks who asks)
+    "staff": ["surus_databricks", "surus_profiler", "surus_bots"],
     "optimizer": ["surus_databricks", "surus_optimizer"],
 }
 SURUS_AGENT_PLATFORMS = ("api_server", "signal", "cli")
@@ -2415,6 +2420,7 @@ if _APP_DIR not in sys.path:
 from mercury_chat import AskAPI, AskDeps, ChatStore, HermesAgentAPI, RunManager  # noqa: E402
 from mercury_match_index import MatchIndexMaintainer, settings as match_index_settings  # noqa: E402
 from mercury_bots import BotManager, BotsAPI, BotsDeps  # noqa: E402
+from mercury_bot_ops import BotOps, BotsInternalAPI, DraftNotifier  # noqa: E402
 from mercury_signal import (  # noqa: E402
     PROFILE as SIGNAL_PROFILE, SignalAPI, SignalDaemon, SignalDeps, SignalManager, SignalRPC)
 
@@ -2665,6 +2671,25 @@ SIGNAL = SignalManager(SignalDeps(
     email_allowed=signal_email_allowed,
     agent_ready=lambda: bool(surus_agents_status.get("agents", {}).get(SIGNAL_PROFILE, {}).get("ready"))))
 SIGNAL_API = SignalAPI(SIGNAL, ask_identity)
+
+
+def mercury_internal_token() -> str:
+    """The token the agents' tools present to /internal/ (kept on the volume)."""
+    return _persisted_secret(MERCURY_DIR / "internal_token")
+
+
+def is_admin_email(email: str) -> bool:
+    """A Mercury admin: an email in ADMIN_BOOTSTRAP_EMAILS, as for Google sign-in."""
+    import surus_auth
+    return surus_auth.role_for(email, surus_auth.Config.from_env()) == "admin"
+
+
+# Admins use the bots through the staff assistant (on Signal or in the web chat), and
+# get each new Basecamp draft on Signal (mercury_bot_ops.py).
+BOT_OPS = BotOps(BOTS)
+BOTS_INTERNAL = BotsInternalAPI(BOT_OPS, mercury_internal_token, is_admin_email)
+draft_notifier = DraftNotifier(BOTS, SIGNAL.send, lambda: SIGNAL.admin_recipients(is_admin_email))
+_draft_notifier_task: asyncio.Task | None = None
 
 
 async def _schedule_bot_jobs(attempts: int = 12, every_s: float = 10.0) -> None:
@@ -5937,6 +5962,8 @@ async def lifespan(app):
         print(f"[backup-job] could not reconcile jobs at boot: {exc}", flush=True)
     preparation.update(state="running", phase="starting", message="Preparing Hermes…")
     _preparation_task = asyncio.create_task(_initialize_hermes())
+    global _draft_notifier_task
+    _draft_notifier_task = asyncio.create_task(draft_notifier.run())
     if ask_match_index.start_scheduler():
         print(f"[match-index] nightly refresh at {ask_match_index.refresh_hour_utc:02d}:00 UTC for "
               f"{', '.join(ask_match_index.states)}", flush=True)
@@ -5950,6 +5977,9 @@ async def lifespan(app):
         if _bots_jobs_task is not None:
             _bots_jobs_task.cancel()
             await asyncio.gather(_bots_jobs_task, return_exceptions=True)
+        if _draft_notifier_task is not None:
+            _draft_notifier_task.cancel()
+            await asyncio.gather(_draft_notifier_task, return_exceptions=True)
         await signal_daemon.stop()
         if _manual_backup_task is not None:
             _manual_backup_task.cancel()
@@ -6192,6 +6222,7 @@ routes = [
     *BOTS_API.routes(),
     Route("/signal",                            page_signal,         methods=["GET"]),
     *SIGNAL_API.routes(),
+    *BOTS_INTERNAL.routes(),
     Route("/setup/login",                       page_login,          methods=["GET"]),
     Route("/setup/login",                       login_post,          methods=["POST"]),
     Route("/setup",                             page_index),

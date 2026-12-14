@@ -423,6 +423,18 @@ class SignalManager:
         self.d.store.unlink_contact(PLATFORM, user_id)
         return await self.status()
 
+    # ── messages from Mercury itself (e.g. Basecamp drafts for the admins) ────
+    def admin_recipients(self, is_admin: Callable[[str], bool]) -> list[str]:
+        """The Signal ids of approved people whose linked email is an admin's, while Signal is on."""
+        if not self.account_settings():
+            return []
+        return [p["user_id"] for p in self.approved() if p.get("email") and is_admin(p["email"])]
+
+    async def send(self, recipients: list[str], text: str) -> None:
+        if not recipients or not self.account_settings():
+            return
+        await self.d.rpc.call("send", {"account": self.account(), "recipient": list(recipients), "message": text})
+
     # ── the page's view ───────────────────────────────────────────────────────
     async def status(self) -> dict:
         state = self.state()
