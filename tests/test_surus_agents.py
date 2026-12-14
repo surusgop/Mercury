@@ -121,6 +121,26 @@ class SurusAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.env(server, "staff")["API_SERVER_KEY"],
                             self.env(server, "optimizer")["API_SERVER_KEY"])
 
+    async def test_the_staff_agent_answers_on_signal_only_while_a_number_is_on(self):
+        server = self.load(DATABRICKS_ENV)
+        await server.provision_surus_agents()
+        self.assertNotIn("SIGNAL_ACCOUNT", self.env(server, "staff"))
+        state = server.MERCURY_DIR / "signal" / "state.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"account": "+13125550123", "enabled": True}), encoding="utf-8")
+        await server.provision_surus_agents()
+        env = self.env(server, "staff")
+        self.assertEqual((env["SIGNAL_HTTP_URL"], env["SIGNAL_ACCOUNT"]), ("http://127.0.0.1:8686", "+13125550123"))
+        self.assertEqual(env["OPENROUTER_API_KEY"], SETUP_KEY)  # the other settings stay
+        self.assertNotIn("SIGNAL_ACCOUNT", self.env(server, "optimizer"))
+        for blocked in ("SIGNAL_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS"):  # strangers get pairing codes
+            self.assertNotIn(blocked, env)
+        state.write_text(json.dumps({"account": "+13125550123", "enabled": False}), encoding="utf-8")
+        await server.provision_surus_agents()
+        self.assertNotIn("SIGNAL_HTTP_URL", self.env(server, "staff"))
+        self.assertTrue(server.signal_email_allowed("pat@surusenterprises.com"))
+        self.assertFalse(server.signal_email_allowed("pat@gmail.com"))
+
     async def test_bots_get_locked_down_profiles_that_follow_setup(self):
         server = self.load()  # bots don't wait for Databricks: a Basecamp bot never uses it
         bots = server.MERCURY_DIR / "bots"

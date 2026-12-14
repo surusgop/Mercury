@@ -52,25 +52,32 @@ def estimate_cost(model: str, usage: Optional[dict], provider: str = "openrouter
 
 
 class EmailLookup:
-    """session id → owner email from Mercury's chat records (cached)."""
+    """session id → owner email from Mercury's chat records (cached). A messaging
+    session (e.g. Signal) has no chat record; its sender (the fallback) is looked up
+    in the contacts an admin linked to a person when approving them."""
 
     def __init__(self, db_path: Optional[Path], default: str = "unknown"):
         self.db_path = db_path
         self.default = default  # who a session nobody owns belongs to, e.g. "bot:<name>" for a bot's runs
         self._cache: dict[str, str] = {}
 
+    def _query(self, sql: str, value: str) -> str:
+        if not (self.db_path and self.db_path.exists() and value):
+            return ""
+        try:
+            # closing(): sqlite3's own context manager commits but never closes.
+            with closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=2)) as db:
+                row = db.execute(sql, (value,)).fetchone()
+        except sqlite3.Error:  # e.g. no contacts table yet
+            return ""
+        return (row[0] or "") if row else ""
+
     def __call__(self, session_id: str, fallback: str = "") -> str:
         if session_id in self._cache:
             return self._cache[session_id]
-        email = ""
-        if self.db_path and self.db_path.exists():
-            try:
-                # closing(): sqlite3's own context manager commits but never closes.
-                with closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=2)) as db:
-                    row = db.execute("SELECT email FROM chats WHERE session_id = ?", (session_id,)).fetchone()
-                email = (row[0] or "") if row else ""
-            except sqlite3.Error:
-                email = ""
+        email = self._query("SELECT email FROM chats WHERE session_id = ?", session_id)
+        if not email and fallback:
+            email = self._query("SELECT email FROM contacts WHERE user_id = ? ORDER BY linked_at DESC", fallback)
         if email:
             self._cache[session_id] = email
         return email or fallback or self.default
