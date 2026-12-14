@@ -85,6 +85,15 @@ CREATE TABLE IF NOT EXISTS uploads (
     created_at  REAL NOT NULL,
     PRIMARY KEY (chat_id, name)
 );
+CREATE TABLE IF NOT EXISTS contacts (   -- messaging users (e.g. Signal) an admin tied to a person
+    platform   TEXT NOT NULL,           -- e.g. "signal"
+    user_id    TEXT NOT NULL,           -- the platform's id for them (a Signal number or account id)
+    email      TEXT NOT NULL,
+    name       TEXT NOT NULL DEFAULT '',
+    linked_by  TEXT NOT NULL DEFAULT '',
+    linked_at  REAL NOT NULL,
+    PRIMARY KEY (platform, user_id)
+);
 """
 
 UPLOAD_MAX_FILES = 5           # per chat, as in the old chatbot; the oldest is dropped
@@ -253,6 +262,22 @@ class ChatStore:
             rows = db.execute("SELECT * FROM uploads WHERE chat_id = ? ORDER BY created_at, rowid",
                               (chat_id,)).fetchall()
         return [self._upload(r) for r in rows]
+
+    # ── messaging contacts (the usage logs read them: a Signal sender → their email) ──
+    def link_contact(self, platform: str, user_id: str, email: str, *, name: str = "", linked_by: str = "") -> None:
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO contacts (platform, user_id, email, name, linked_by, linked_at)"
+                       " VALUES (?, ?, ?, ?, ?, ?)", (platform, user_id, email, name, linked_by, time.time()))
+
+    def unlink_contact(self, platform: str, user_id: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM contacts WHERE platform = ? AND user_id = ?", (platform, user_id))
+
+    def contacts(self, platform: str) -> dict[str, dict]:
+        """user_id -> {email, name, linked_by, linked_at} for the platform."""
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM contacts WHERE platform = ?", (platform,)).fetchall()
+        return {r["user_id"]: {k: r[k] for k in ("email", "name", "linked_by", "linked_at")} for r in rows}
 
     def remove_upload(self, chat_id: str, name: str) -> Optional[dict]:
         with self._db() as db:

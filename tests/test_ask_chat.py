@@ -759,6 +759,22 @@ class AskRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((r.status_code, r.json()["bots"]), (200, []))
         self.assertEqual(server.BOTS.d.root, server.MERCURY_DIR / "bots")
 
+    async def test_only_admins_see_the_signal_page(self):
+        self.load()
+        async with self.client() as c:
+            staff, admin = self.as_user(STAFF), self.as_user(ADMIN)
+            html = {"accept": "text/html"}
+            self.assertIn('href="/signal"', (await c.get("/ask", headers={**admin, **html})).text)
+            self.assertNotIn('href="/signal"', (await c.get("/ask", headers={**staff, **html})).text)
+            r = await c.get("/signal", headers={**staff, **html})
+            self.assertEqual((r.status_code, r.headers["location"]), (302, "/ask"))
+            r = await c.get("/signal", headers={**admin, **html})
+            self.assertEqual(r.status_code, 200)
+            self.assertNotIn("__BOOT_JSON__", r.text)
+            self.assertEqual((await c.get("/signal/api/status", headers=staff)).status_code, 403)
+            r = await c.get("/signal/api/status", headers=admin)
+            self.assertEqual((r.status_code, r.json()["account"], r.json()["requests"]), (200, "", []))
+
     async def test_the_page_shows_who_is_signed_in(self):
         server = self.load()
         async with self.client() as c:

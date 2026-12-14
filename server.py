@@ -2068,6 +2068,8 @@ def _configure_surus_agent(name: str) -> None:
     key_source = _sync_profile_keys(name)
     surus_agents_status["agents"].setdefault(name, {})["openrouter_key"] = key_source
     print(f"[agents] {name}: OpenRouter key = {key_source}", flush=True)
+    if name == SIGNAL_PROFILE:
+        _sync_signal_env(home)
 
     config_path = home / "config.yaml"
     config = _read_config_for_write(config_path)
@@ -2076,6 +2078,22 @@ def _configure_surus_agent(name: str) -> None:
                                   workdir=workdir)
     if json.dumps(config, sort_keys=True, default=str) != before:
         _write_config_atomic(config_path, config)
+
+
+def _sync_signal_env(home: Path) -> None:
+    """Hermes' Signal adapter settings in the staff profile's .env (the only place a
+    multiplexing gateway reads them): the loopback signal-cli daemon and the number,
+    while a number is registered and Signal is on; neither otherwise. No allowlist is
+    written, so strangers get Hermes' pairing codes and admins approve them at /signal."""
+    env_path = home / ".env"
+    env = read_env(env_path)
+    wanted = {k: v for k, v in env.items() if k not in ("SIGNAL_HTTP_URL", "SIGNAL_ACCOUNT")}
+    settings = SIGNAL.account_settings()
+    if settings:
+        wanted.update(settings)
+    if wanted != env:
+        write_env(env_path, wanted)
+        print(f"[signal] {'on for' if settings else 'off for'} the {SIGNAL_PROFILE} agent", flush=True)
 
 
 def _sync_profile_keys(name: str) -> str:
@@ -2397,6 +2415,8 @@ if _APP_DIR not in sys.path:
 from mercury_chat import AskAPI, AskDeps, ChatStore, HermesAgentAPI, RunManager  # noqa: E402
 from mercury_match_index import MatchIndexMaintainer, settings as match_index_settings  # noqa: E402
 from mercury_bots import BotManager, BotsAPI, BotsDeps  # noqa: E402
+from mercury_signal import (  # noqa: E402
+    PROFILE as SIGNAL_PROFILE, SignalAPI, SignalDaemon, SignalDeps, SignalManager, SignalRPC)
 
 ASK_PAGE_FILE = Path(__file__).parent / "templates" / "ask.html"
 ASK_PASSWORD_ADMIN_EMAIL = "admin"  # the emergency username/password login has no email
@@ -2613,6 +2633,39 @@ BOTS_API = BotsAPI(BOTS, ask_identity)
 BOTS_PAGE_FILE = Path(__file__).parent / "templates" / "bots.html"
 _bots_jobs_task: asyncio.Task | None = None
 
+# Signal (mercury_signal.py): signal-cli runs as a loopback daemon next to the gateway,
+# and the staff agent answers on the number registered at /signal.
+SIGNAL_CLI_BIN = Path(os.environ.get("SIGNAL_CLI_BIN", "").strip() or "/opt/signal-cli/bin/signal-cli")
+SIGNAL_PAGE_FILE = Path(__file__).parent / "templates" / "signal.html"
+signal_daemon = SignalDaemon(SIGNAL_CLI_BIN, MERCURY_DIR / "signal-cli")
+
+
+def signal_email_allowed(email: str) -> bool:
+    """The people Google sign-in lets in (the Surus domains when no list is set)."""
+    import surus_auth
+    cfg = surus_auth.Config.from_env()
+    if cfg.is_unrestricted:
+        return email.lower().endswith(tuple("@" + d for d in _DEFAULT_ALLOWED_DOMAINS.split(",")))
+    return surus_auth.is_email_allowed(email, cfg)
+
+
+async def apply_signal_settings() -> None:
+    """After a number is registered or Signal is turned on/off: rewrite the staff
+    profile's Signal settings, then restart the gateway so its adapter follows."""
+    async with cfg_lock:
+        await provision_surus_agents()
+    if gw.state in ("running", "starting", "crashed", "error"):
+        await gw.restart()
+
+
+SIGNAL = SignalManager(SignalDeps(
+    state_path=MERCURY_DIR / "signal" / "state.json", profile_home=surus_agent_home(SIGNAL_PROFILE),
+    daemon=signal_daemon, rpc=SignalRPC(signal_daemon.url, lambda: get_http_client()), store=ask_store,
+    hermes_cli=lambda *args: _run_hermes_cli(*args, timeout=60), apply=apply_signal_settings,
+    email_allowed=signal_email_allowed,
+    agent_ready=lambda: bool(surus_agents_status.get("agents", {}).get(SIGNAL_PROFILE, {}).get("ready"))))
+SIGNAL_API = SignalAPI(SIGNAL, ask_identity)
+
 
 async def _schedule_bot_jobs(attempts: int = 12, every_s: float = 10.0) -> None:
     """After the dashboard starts: make sure every Basecamp bot has its check job."""
@@ -2642,6 +2695,7 @@ async def page_ask(request: Request) -> Response:
         return guard(request)
     shown = "Admin (password login)" if user["email"] == ASK_PASSWORD_ADMIN_EMAIL else user["email"]
     admin_links = ('<a class="top-link" href="/bots">Bots</a>'
+                   '<a class="top-link" href="/signal">Signal</a>'
                    '<button class="top-link" id="ops-btn" type="button" aria-haspopup="dialog">Match index</button>'
                    '<a class="top-link" href="/setup">Open Setup</a>'
                    '<a class="top-link" href="/?force=1">Hermes dashboard</a>' if user["admin"] else "")
@@ -2663,6 +2717,20 @@ async def page_bots(request: Request) -> Response:
     shown = "Admin (password login)" if user["email"] == ASK_PASSWORD_ADMIN_EMAIL else user["email"]
     html = (BOTS_PAGE_FILE.read_text(encoding="utf-8")
             .replace("__BOOT_JSON__", _script_json({"email": user["email"], "timezone": BOTS.d.timezone}))
+            .replace("__EMAIL__", _html_escape(shown)))
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+async def page_signal(request: Request) -> Response:
+    """GET /signal — the Signal number and who may use it (admins only)."""
+    user = ask_identity(request)
+    if user is None:
+        return guard(request)
+    if not user["admin"]:
+        return RedirectResponse("/ask", status_code=302)
+    shown = "Admin (password login)" if user["email"] == ASK_PASSWORD_ADMIN_EMAIL else user["email"]
+    html = (SIGNAL_PAGE_FILE.read_text(encoding="utf-8")
+            .replace("__BOOT_JSON__", _script_json({"email": user["email"]}))
             .replace("__EMAIL__", _html_escape(shown)))
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
@@ -5839,6 +5907,8 @@ async def _initialize_hermes(mode: str = "startup"):
                 await provision_bots()
                 if pending:
                     _write_restore_state(None)
+            if SIGNAL.wanted():  # before the gateway, whose Signal adapter connects to it
+                await signal_daemon.start()
             if await dash.start() is False:
                 raise RuntimeError("Dashboard could not start. Check deployment logs.")
             global _bots_jobs_task
@@ -5880,6 +5950,7 @@ async def lifespan(app):
         if _bots_jobs_task is not None:
             _bots_jobs_task.cancel()
             await asyncio.gather(_bots_jobs_task, return_exceptions=True)
+        await signal_daemon.stop()
         if _manual_backup_task is not None:
             _manual_backup_task.cancel()
             await asyncio.gather(_manual_backup_task, return_exceptions=True)
@@ -6119,6 +6190,8 @@ routes = [
     *ASK.routes(),
     Route("/bots",                              page_bots,           methods=["GET"]),
     *BOTS_API.routes(),
+    Route("/signal",                            page_signal,         methods=["GET"]),
+    *SIGNAL_API.routes(),
     Route("/setup/login",                       page_login,          methods=["GET"]),
     Route("/setup/login",                       login_post,          methods=["POST"]),
     Route("/setup",                             page_index),

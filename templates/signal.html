@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Signal · Mercury · Surus Enterprises</title>
+<link rel="icon" type="image/png" href="/setup/brand/surus-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=Montserrat:wght@700;800;900&display=swap" rel="stylesheet">
+<script>
+  (function () {  // theme before first paint: saved choice, else the system's
+    var saved = null;
+    try { saved = localStorage.getItem('mercury.theme'); } catch (e) {}
+    var dark = saved ? saved === 'dark' : !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  })();
+</script>
+<style>
+:root{
+  --bg:#F5F7F9;--surface:#FFFFFF;--surface-2:#EDF0F3;--line:#DFE4E9;--line-strong:#C3CAD3;
+  --text:#232932;--text-2:#333B46;--muted:#6B7684;--ink:#0F1216;
+  --red:#C3262F;--red-2:#A81F27;--red-3:#8A181F;--red-tint:#FBECEB;--red-line:#EFC2C4;
+  --error:#B3261E;--ok:#1E7A4C;--ok-tint:#E7F4EC;--warn:#8A5A00;--warn-tint:#FBF1DC;
+  --focus:rgba(195,38,47,.35);--code-bg:#F3F5F8;
+  --shadow:0 1px 2px rgba(15,18,22,.06),0 1px 1px rgba(15,18,22,.04);
+  --top:#0F1216;--top-line:#0F1216;--ease:cubic-bezier(.2,.6,.2,1);
+  color-scheme:light;
+}
+[data-theme="dark"]{
+  --bg:#0F1216;--surface:#161A20;--surface-2:#1E242C;--line:#2A313B;--line-strong:#3A434F;
+  --text:#E6E9ED;--text-2:#C9CFD6;--muted:#98A2AF;--ink:#F5F7F9;
+  --red:#E0444C;--red-2:#C3262F;--red-3:#A81F27;--red-tint:#2A1517;--red-line:#5C2327;
+  --error:#F28B82;--ok:#6CC59A;--ok-tint:#15281E;--warn:#E8B35A;--warn-tint:#2B2112;
+  --focus:rgba(224,68,76,.45);--code-bg:#12161B;
+  --shadow:0 1px 2px rgba(0,0,0,.4);--top:#0A0C0F;--top-line:#1E242C;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--text);font:400 15px/1.55 'IBM Plex Sans','Helvetica Neue',Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;min-height:100vh}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0}
+a{color:var(--red-2)}
+[data-theme="dark"] a{color:#F07A80}
+:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus);border-radius:6px}
+code{font:500 .9em/1 'IBM Plex Mono',ui-monospace,monospace;background:var(--surface-2);padding:1px 5px;border-radius:4px}
+
+.top{position:sticky;top:0;z-index:5;height:56px;display:flex;align-items:center;gap:16px;padding:0 16px 0 20px;
+  background:var(--top);color:#fff;border-bottom:1px solid var(--top-line)}
+.lockup{display:inline-flex;align-items:center;gap:12px;color:#fff!important;text-decoration:none}
+.lockup img{height:30px;width:auto;display:block}
+.wm{display:grid;gap:1px;line-height:1}
+.wm span:first-child{font:900 16.2px/1 Montserrat,Arial,sans-serif;letter-spacing:.02em;text-transform:uppercase}
+.wm span:last-child{font:700 6.5px/1 Montserrat,Arial,sans-serif;letter-spacing:.89px;text-transform:uppercase;opacity:.85}
+.product{font:700 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#C3CAD3;
+  padding-left:16px;border-left:1px solid rgba(255,255,255,.18)}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:6px;min-width:0}
+.top-btn,.top-link{height:32px;padding:0 10px;border-radius:6px;display:inline-flex;align-items:center;gap:6px;
+  color:#fff!important;text-decoration:none;font:600 11px/1 'IBM Plex Sans',sans-serif;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
+.top-btn:hover,.top-link:hover{background:rgba(255,255,255,.08)}
+.who{font:500 12px/1 'IBM Plex Sans',sans-serif;color:#C3CAD3;padding:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+
+.page{max-width:880px;margin:0 auto;padding:28px 16px 64px}
+.eyebrow{font:700 11px/1.35 'IBM Plex Sans',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+h1{font:800 28px/1.15 Montserrat,'Helvetica Neue',Arial,sans-serif;letter-spacing:-.01em;color:var(--ink);margin-top:6px}
+.lede{color:var(--text-2);max-width:640px;margin:6px 0 20px;font-size:14.5px}
+.notice{margin-bottom:14px;padding:10px 12px;border-radius:8px;background:var(--red-tint);border:1px solid var(--red-line);
+  color:var(--error);font:500 13.5px/1.45 'IBM Plex Sans',sans-serif}
+.warning{margin-bottom:14px;padding:10px 12px;border-radius:8px;background:var(--warn-tint);color:var(--warn);font-size:13.5px}
+.flash{margin-bottom:14px;padding:10px 12px;border-radius:8px;background:var(--ok-tint);color:var(--ok);font:500 13.5px/1.45 'IBM Plex Sans',sans-serif}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:18px 20px;margin-bottom:14px}
+.card h2{font:700 15px/1.3 'IBM Plex Sans',sans-serif;color:var(--ink);margin-bottom:4px}
+.hint{color:var(--muted);font-size:13px;margin-bottom:12px}
+.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.number{font:800 24px/1.2 Montserrat,Arial,sans-serif;color:var(--ink);letter-spacing:.01em}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;font-size:13.5px;margin:10px 0 4px}
+.kv dt{color:var(--muted)}
+.kv dd{overflow-wrap:anywhere}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;font:600 11.5px/1 'IBM Plex Sans',sans-serif;
+  background:var(--surface-2);color:var(--muted);white-space:nowrap}
+.pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.pill.on{background:var(--ok-tint);color:var(--ok)}
+.pill.bad{background:var(--red-tint);color:var(--error)}
+.btn{height:36px;padding:0 14px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  font:600 12px/1 'IBM Plex Sans',sans-serif;letter-spacing:.06em;text-transform:uppercase;border:1px solid var(--line-strong);
+  background:var(--surface);color:var(--text);transition:background-color 120ms var(--ease);white-space:nowrap}
+.btn:hover{background:var(--surface-2)}
+.btn.primary{background:var(--red-2);border-color:var(--red-3);color:#fff}
+.btn.primary:hover{background:var(--red-3)}
+.btn.small{height:30px;padding:0 10px;font-size:11px}
+.btn.danger{color:var(--error)}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+label.field{display:grid;gap:6px;margin-bottom:12px;font:600 12px/1.35 'IBM Plex Sans',sans-serif;letter-spacing:.04em;color:var(--text-2)}
+label.field small{font-weight:400;letter-spacing:0;color:var(--muted);font-size:12.5px}
+input.text,textarea.text{width:100%;padding:0 10px;height:36px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);
+  font:400 14px/1.45 'IBM Plex Sans',sans-serif;color:var(--text);outline:none}
+textarea.text{height:auto;min-height:70px;padding:8px 10px;resize:vertical;font:400 12.5px/1.45 'IBM Plex Mono',ui-monospace,monospace}
+input.text:focus,textarea.text:focus{border-color:var(--red);box-shadow:0 0 0 3px var(--focus)}
+.radios{display:flex;gap:18px;margin:2px 0 12px;font-size:14px}
+.radios label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+details.help{margin:-4px 0 12px;font-size:13px;color:var(--text-2)}
+details.help summary{cursor:pointer;color:var(--muted);font-weight:600}
+details.help ol{padding-left:20px;margin-top:6px}
+.list{display:grid;gap:8px}
+.person{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:center}
+.person b{font-weight:600}
+.person .sub{color:var(--muted);font-size:12.5px}
+.person .row{grid-column:1 / -1;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.person .row input{flex:1;min-width:200px}
+.steps{padding-left:20px;font-size:14px;color:var(--text-2)}
+.steps li+li{margin-top:4px}
+@media (max-width:640px){
+  .product,.who,.top-btn .label{display:none}
+  .top{padding:0 8px;gap:8px}
+  .kv{grid-template-columns:1fr}
+  .kv dt{margin-top:6px}
+  .person{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<script type="application/json" id="boot">__BOOT_JSON__</script>
+<header class="top">
+  <a class="lockup" href="/ask"><img src="/setup/brand/surus-icon-white.png" alt=""><span class="wm"><span>Surus</span><span>Enterprises</span></span></a>
+  <span class="product">Mercury</span>
+  <div class="top-right">
+    <a class="top-link" href="/ask">Chat</a>
+    <a class="top-link" href="/bots">Bots</a>
+    <button class="top-btn" id="theme-btn" aria-label="Switch between light and dark"><span aria-hidden="true">◐</span><span class="label">Theme</span></button>
+    <span class="who" title="__EMAIL__">__EMAIL__</span>
+    <a class="top-link" href="/logout">Sign out</a>
+  </div>
+</header>
+
+<main class="page">
+  <p class="eyebrow">Mercury</p>
+  <h1>Signal</h1>
+  <p class="lede">Staff can message Mercury's staff assistant on Signal. Mercury runs signal-cli on its own server; the people you approve here are the only ones it answers.</p>
+  <div id="banner" aria-live="polite"></div>
+  <section class="card" id="number-card"><p class="hint">Loading…</p></section>
+  <section class="card" id="people-card" hidden></section>
+  <section class="card">
+    <h2>How staff start</h2>
+    <ol class="steps">
+      <li>They message the number on Signal. Mercury answers with a pairing code.</li>
+      <li>The request shows under <b>People</b> above. Add their work email and approve it. Their questions are then logged under that email, like the web chat.</li>
+      <li>They message again and get answers. On Signal there are no uploads, exports or charts; for those they use the web chat.</li>
+    </ol>
+    <p class="hint" style="margin:10px 0 0">Requests expire after an hour, and Hermes holds at most three at a time. Someone who asks again within ten minutes gets no new code.</p>
+  </section>
+</main>
+
+<script>
+(function () {
+'use strict';
+const $ = (id) => document.getElementById(id);
+const S = { status: null, mode: '', flash: '', error: '' };
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+async function api(method, path, body) {
+  const opts = { method, credentials: 'same-origin', redirect: 'manual', headers: { Accept: 'application/json' } };
+  if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  let res;
+  try { res = await fetch(path, opts); } catch (e) { throw new Error('Mercury could not be reached. Check your connection.'); }
+  if (res.type === 'opaqueredirect' || res.status === 401) { location.reload(); throw new Error('Signing you in again…'); }
+  let data = {};
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error(data.error || `Something went wrong (HTTP ${res.status}).`);
+  return data;
+}
+const fmtNumber = (n) => { const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(n || ''); return m ? `+1 (${m[1]}) ${m[2]}-${m[3]}` : (n || ''); };
+const fmtDate = (ts) => ts ? new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+const ago = (m) => m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ago`;
+
+function banner() {
+  const st = S.status;
+  const parts = [];
+  if (S.error) parts.push(`<div class="notice" role="alert">${esc(S.error)}</div>`);
+  if (S.flash) parts.push(`<div class="flash" role="status">${esc(S.flash)}</div>`);
+  if (st && !st.daemon.installed) parts.push('<div class="notice">signal-cli isn\'t installed in this image, so Signal can\'t run here.</div>');
+  if (st && !st.agent_ready) parts.push('<div class="warning">The staff assistant is off (Databricks isn\'t configured), so nobody gets answers on Signal until it is.</div>');
+  $('banner').innerHTML = parts.join('');
+}
+function say(flash, error) {
+  S.flash = flash || ''; S.error = error || '';
+  banner();
+  if (flash) setTimeout(() => { if (S.flash === flash) { S.flash = ''; banner(); } }, 6000);
+}
+
+// ── the number ───────────────────────────────────────────────────────────────
+function registerForm(again) {
+  return `<form id="register-form" novalidate>
+    <label class="field">Phone number <small>with its country code; it must be able to get a text or a call</small>
+      <input class="text" name="number" inputmode="tel" autocomplete="off" placeholder="+1 312 555 0123" required></label>
+    <div class="radios" role="radiogroup" aria-label="Send the code by">
+      <label><input type="radio" name="method" value="sms" checked> Text message</label>
+      <label><input type="radio" name="method" value="voice"> Phone call</label>
+    </div>
+    <label class="field">Captcha <small>only if Signal asks for one</small>
+      <textarea class="text" name="captcha" rows="2" spellcheck="false" placeholder="signalcaptcha://…"></textarea></label>
+    <details class="help"><summary>Getting a captcha, and other tips</summary><ol>
+      <li>Open <a href="https://signalcaptchas.org/registration/generate.html" target="_blank" rel="noopener noreferrer">signalcaptchas.org/registration/generate.html</a> and solve it.</li>
+      <li>Right-click <b>Open Signal</b> and copy the link (it starts with <code>signalcaptcha://</code>), paste it here, and send the code within a minute or two.</li>
+      <li>For a phone call, ask for a text first, wait a minute, then ask again with <b>Phone call</b>.</li>
+      ${again ? '<li><b>Registering again</b> signs out any other device using this number on Signal.</li>' : ''}
+    </ol></details>
+    <div class="actions"><button class="btn primary" type="submit">Send code</button></div>
+  </form>`;
+}
+function verifyForm(p) {
+  return `<p style="font-size:14px;margin-bottom:12px">Signal ${p.voice ? 'is calling' : 'texted'} <b>${esc(fmtNumber(p.account))}</b> with a code (${esc(fmtDate(p.requested_at))}).</p>
+  <form id="verify-form" novalidate>
+    <label class="field">Code<input class="text" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required style="max-width:200px"></label>
+    <label class="field">Registration Lock PIN <small>recommended: anyone who registers this number again needs it. Use at least 4 digits and keep it in your password manager; Mercury doesn't store it.</small>
+      <input class="text" name="pin" type="password" autocomplete="new-password" style="max-width:260px"></label>
+    <div class="actions"><button class="btn primary" type="submit">Finish</button>
+      <button class="btn small" type="button" id="cancel-btn">Start over</button></div>
+  </form>`;
+}
+function renderNumber() {
+  const st = S.status;
+  const card = $('number-card');
+  const p = st.pending_registration;
+  const mode = st.account ? 'registered' : p ? 'pending' : 'none';
+  if (mode === S.mode && card.dataset.rendered) {  // keep what's typed; refresh the status line only
+    const line = $('daemon-line');
+    if (line) line.innerHTML = daemonLine(st);
+    return;
+  }
+  S.mode = mode;
+  card.dataset.rendered = '1';
+  if (mode === 'registered') {
+    card.innerHTML = `<div class="section-head"><div><h2>Number</h2><p class="number">${esc(fmtNumber(st.account))}</p></div>
+        <span class="pill ${st.enabled ? 'on' : ''}">${st.enabled ? 'On' : 'Off'}</span></div>
+      <dl class="kv"><dt>Answers as</dt><dd>The staff assistant (voter files, IL / WI / MI)</dd>
+        <dt>Registered</dt><dd>${esc(fmtDate(st.registered_at))}${st.registered_by ? ` by ${esc(st.registered_by)}` : ''}</dd>
+        <dt>Registration Lock</dt><dd>${st.pin_set ? 'PIN set' : '<span style="color:var(--warn)">No PIN: register again with one to protect the number</span>'}</dd>
+        <dt>signal-cli</dt><dd id="daemon-line">${daemonLine(st)}</dd></dl>
+      <div class="actions" style="margin-top:12px"><button class="btn small" id="toggle-btn">${st.enabled ? 'Turn Signal off' : 'Turn Signal on'}</button></div>
+      <details style="margin-top:14px"><summary class="hint" style="cursor:pointer;margin:0">Register this number again, or another number</summary>
+        <div style="margin-top:12px">${p ? verifyForm(p) : registerForm(true)}</div></details>`;
+  } else if (mode === 'pending') {
+    card.innerHTML = `<h2>Register a number</h2><p class="hint">Step 2 of 2: the code.</p>${verifyForm(p)}`;
+  } else {
+    card.innerHTML = `<h2>Register a number</h2>
+      <p class="hint">Use a number that is on no phone's Signal, and that Surus keeps for good: whoever gets the number later could take the account over.</p>
+      ${registerForm(false)}`;
+  }
+  bindNumber();
+}
+function daemonLine(st) {
+  const d = st.daemon;
+  if (!d.installed) return '<span style="color:var(--error)">not installed</span>';
+  if (d.answering) return `running${d.version ? ` · ${esc(d.version)}` : ''}${d.restarts ? ` · restarted ${esc(d.restarts)}×` : ''}`;
+  return `<span style="color:var(--error)">not running</span>${d.last_exit != null ? ` (last exit code ${esc(d.last_exit)})` : ''}`;
+}
+async function act(btn, work, done) {
+  if (btn) btn.disabled = true;
+  try { S.status = await work(); S.mode = ''; render(); say(done); }
+  catch (e) { say('', e.message); }
+  finally { if (btn && btn.isConnected) btn.disabled = false; }
+}
+function bindNumber() {
+  const reg = $('register-form');
+  if (reg) reg.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = reg.elements;
+    act(reg.querySelector('button[type=submit]'), () => api('POST', '/signal/api/register', {
+      number: f.number.value, voice: f.method.value === 'voice', captcha: f.captcha.value }), 'Code requested. Enter it below.');
+  });
+  const ver = $('verify-form');
+  if (ver) ver.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = ver.elements;
+    const btn = ver.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      const st = await api('POST', '/signal/api/verify', { code: f.code.value, pin: f.pin.value });
+      S.status = st; S.mode = ''; render();
+      say(['Registered. Mercury restarted its gateway, so the staff assistant answers on Signal in a minute.', ...(st.notes || [])].join(' '));
+    } catch (err) { say('', err.message); }
+    finally { if (btn.isConnected) btn.disabled = false; }
+  });
+  const cancel = $('cancel-btn');
+  if (cancel) cancel.addEventListener('click', () => act(cancel, () => api('POST', '/signal/api/cancel', {})));
+  const toggle = $('toggle-btn');
+  if (toggle) toggle.addEventListener('click', () => {
+    const on = !S.status.enabled;
+    if (!on && !confirm('Turn Signal off? The staff assistant stops answering on Signal until you turn it on again.')) return;
+    act(toggle, () => api('POST', '/signal/api/enabled', { enabled: on }), on ? 'Signal is on.' : 'Signal is off.');
+  });
+}
+
+// ── people ───────────────────────────────────────────────────────────────────
+function renderPeople() {
+  const st = S.status;
+  const card = $('people-card');
+  card.hidden = !st.account;
+  if (!st.account) return;
+  if (card.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;  // don't wipe typing
+  const reqs = st.requests.map((r) => `<div class="person"><div><b>${esc(r.user_name || 'Unknown name')}</b>
+      <div class="sub">${esc(fmtNumber(r.user_id))} · asked ${esc(ago(r.age_minutes))}</div></div>
+      <div class="row"><input class="text" type="email" placeholder="their work email" data-email-for="${esc(r.request_id)}" aria-label="Work email for ${esc(r.user_name || r.user_id)}">
+        <button class="btn primary small" data-approve="${esc(r.request_id)}">Approve</button></div></div>`).join('');
+  const people = st.people.map((p) => `<div class="person"><div><b>${esc(p.user_name || fmtNumber(p.user_id))}</b>
+      <div class="sub">${esc(fmtNumber(p.user_id))} · ${p.email ? esc(p.email) : '<span style="color:var(--warn)">no email: their questions are logged under the number</span>'}${p.approved_at ? ` · approved ${esc(fmtDate(p.approved_at))}` : ''}</div></div>
+      <div class="actions"><button class="btn small" data-email-edit="${esc(p.user_id)}">${p.email ? 'Change email' : 'Add email'}</button>
+        <button class="btn small danger" data-revoke="${esc(p.user_id)}">Revoke</button></div></div>`).join('');
+  card.innerHTML = `<h2>People</h2>
+    <p class="hint">Requests from people who messaged the number, and the people who may use it.</p>
+    <h3 class="eyebrow" style="margin:10px 0 8px">Waiting for approval</h3>
+    <div class="list">${reqs || '<p class="hint" style="margin:0">No requests right now.</p>'}</div>
+    <h3 class="eyebrow" style="margin:18px 0 8px">Approved</h3>
+    <div class="list">${people || '<p class="hint" style="margin:0">Nobody yet.</p>'}</div>`;
+}
+$('people-card').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.approve) {
+    const input = document.querySelector(`[data-email-for="${CSS.escape(b.dataset.approve)}"]`);
+    act(b, () => api('POST', '/signal/api/approve', { request_id: b.dataset.approve, email: input ? input.value : '' }),
+      'Approved. Ask them to message the number again.');
+  } else if (b.dataset.revoke) {
+    const p = S.status.people.find((x) => x.user_id === b.dataset.revoke);
+    if (!confirm(`Revoke ${p && p.user_name ? p.user_name : b.dataset.revoke}? They get a new pairing code if they message again.`)) return;
+    act(b, () => api('POST', '/signal/api/revoke', { user_id: b.dataset.revoke }), 'Revoked.');
+  } else if (b.dataset.emailEdit) {
+    const p = S.status.people.find((x) => x.user_id === b.dataset.emailEdit);
+    const email = prompt('Their work email:', p && p.email ? p.email : '');
+    if (email == null) return;
+    act(b, () => api('POST', '/signal/api/email', { user_id: b.dataset.emailEdit, email }), 'Saved.');
+  }
+});
+
+// ── refresh ──────────────────────────────────────────────────────────────────
+function render() { if (!S.status) return; banner(); renderNumber(); renderPeople(); }
+async function refresh() {
+  try { S.status = await api('GET', '/signal/api/status'); render(); }
+  catch (e) { say('', e.message); }
+}
+setInterval(() => { if (!document.hidden) refresh(); }, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+$('theme-btn').addEventListener('click', () => {
+  const dark = document.documentElement.getAttribute('data-theme') !== 'dark';
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  try { localStorage.setItem('mercury.theme', dark ? 'dark' : 'light'); } catch (e) {}
+});
+refresh();
+})();
+</script>
+</body>
+</html>

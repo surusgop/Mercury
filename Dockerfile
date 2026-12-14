@@ -70,6 +70,20 @@ RUN ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so.0 && \
     printf '/usr/local/lib\n' > /etc/ld.so.conf.d/000-sqlite-fixed.conf && \
     ldconfig
 
+# signal-cli (official GraalVM native build: no Java needed; links only libc and
+# zlib). Mercury runs it as a loopback daemon for Hermes' Signal adapter (see
+# mercury_signal.py). Signal changes its server API now and then, so bump this
+# every few months: version + the sha256 GitHub lists for the -Linux-native asset.
+ARG SIGNAL_CLI_VERSION=0.14.11
+ARG SIGNAL_CLI_SHA256=ec27e647a24fc308fa538bdedc5e47bb3029d4736993f3a067e5ffa3b834310a
+RUN curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 -o /tmp/signal-cli.tar.gz \
+        "https://github.com/AsamK/signal-cli/releases/download/v${SIGNAL_CLI_VERSION}/signal-cli-${SIGNAL_CLI_VERSION}-Linux-native.tar.gz" && \
+    printf '%s  %s\n' "${SIGNAL_CLI_SHA256}" /tmp/signal-cli.tar.gz | sha256sum -c - && \
+    mkdir -p /opt/signal-cli/bin && \
+    tar -xzf /tmp/signal-cli.tar.gz -C /opt/signal-cli/bin && \
+    rm /tmp/signal-cli.tar.gz && \
+    /opt/signal-cli/bin/signal-cli --version
+
 # A parent payload manifest is required by PM's fresh/fallback child launchers.
 # /opt/hermes-agent remains available as a compatibility link after assembly.
 RUN git clone --depth 1 --branch "${HERMES_REF}" \
@@ -103,6 +117,7 @@ COPY server.py /app/server.py
 COPY mercury_chat.py /app/mercury_chat.py
 COPY mercury_match_index.py /app/mercury_match_index.py
 COPY mercury_bots.py /app/mercury_bots.py
+COPY mercury_signal.py /app/mercury_signal.py
 COPY bots/ /app/bots/
 COPY template_helpers/ /app/template_helpers/
 COPY templates/ /app/templates/
