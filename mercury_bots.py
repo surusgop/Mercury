@@ -173,6 +173,18 @@ def job_view(bot: str, job: dict) -> dict:
     }
 
 
+def bot_owner(bot: dict) -> str:
+    """The admin who created the bot (and may make it private)."""
+    return str(bot.get("created_by") or "").strip().lower()
+
+
+def visible_to(bot: dict, email: Optional[str]) -> bool:
+    """A private bot (e.g. one signed in as its owner's own Basecamp account) is its owner's
+    alone: other admins don't see it on /bots, can't use it through the assistant, and get
+    none of its drafts on Signal."""
+    return not bot.get("private") or (bool(email) and bot_owner(bot) == str(email).strip().lower())
+
+
 def bot_status(kind: str, jobs: list[dict], ready: bool) -> str:
     if kind == "basecamp" and (not ready or not jobs):
         return "setup"
@@ -374,6 +386,15 @@ class BotManager:
                 found.append(bot)
         return found
 
+    def bots_for(self, email: Optional[str]) -> list[dict]:
+        return [b for b in self.bots() if visible_to(b, email)]
+
+    def get_for(self, name: str, email: Optional[str]) -> dict:
+        bot = self.get(name)
+        if not visible_to(bot, email):
+            raise BotError("Bot not found.", 404)
+        return bot
+
     def get(self, name: str) -> dict:
         if not isinstance(name, str) or not NAME_RE.match(name):
             raise BotError("Bot not found.", 404)
@@ -554,7 +575,8 @@ class BotManager:
             raise BotError(f"{name} is taken by Mercury itself; pick another ID.", 409)
         bot = {"name": name, "kind": kind, "title": title,
                "description": _text(body.get("description"), "Description", DESCRIPTION_MAX, required=False),
-               "created_at": now_iso(self.d.clock), "created_by": user.get("email") or ""}
+               "created_at": now_iso(self.d.clock), "created_by": (user.get("email") or "").lower(),
+               "private": bool(body.get("private"))}
         task = None
         if kind == "task":
             bot["instructions"] = _text(body.get("instructions"), "Instructions", INSTRUCTIONS_MAX)
@@ -579,8 +601,16 @@ class BotManager:
             await self.add_task(name, task)
         return self.detail(name)
 
-    async def update(self, name: str, body: dict) -> dict:
+    async def update(self, name: str, body: dict, user: Optional[dict] = None) -> dict:
         bot = self.get(name)
+        if "private" in body:
+            me = str((user or {}).get("email") or "").strip().lower()
+            owner = bot_owner(bot)
+            if owner and owner != me:
+                raise BotError(f"Only the bot's owner ({owner}) can change who sees it.", 403)
+            if not owner:
+                bot["created_by"] = me  # an ownerless bot becomes the one who makes it private
+            bot["private"] = bool(body["private"])
         if "title" in body:
             bot["title"] = _text(body["title"], "Name", TITLE_MAX)
         if "description" in body:
@@ -658,6 +688,7 @@ class BotManager:
         ready = self.basecamp_ready(name) if kind == "basecamp" else True
         view = {"name": name, "kind": kind, "title": bot["title"], "description": bot.get("description") or "",
                 "created_at": bot.get("created_at"), "created_by": bot.get("created_by") or "",
+                "owner": bot_owner(bot), "private": bool(bot.get("private")),
                 "status": bot_status(kind, jobs, ready), "jobs": jobs}
         if kind == "basecamp":
             folder = self.bot_dir(name)
@@ -667,8 +698,9 @@ class BotManager:
                         pending=queue["pending"], last_activity=activity[0] if activity else None)
         return view
 
-    def overview(self) -> dict:
-        return {"timezone": self.d.timezone, "bots": [self.summary(b) for b in self.bots()]}
+    def overview(self, viewer: Optional[str] = None) -> dict:
+        bots = self.bots() if viewer is None else self.bots_for(viewer)
+        return {"timezone": self.d.timezone, "bots": [self.summary(b) for b in bots]}
 
     def detail(self, name: str) -> dict:
         bot = self.get(name)
@@ -739,10 +771,16 @@ class BotsAPI:
             return {}, _error("Invalid JSON.", 400)
         return (body, None) if isinstance(body, dict) else ({}, _error("Invalid JSON.", 400))
 
-    async def _do(self, request: Request, work, *, body: bool = False, status: int = 200) -> Response:
+    async def _do(self, request: Request, work, *, body: bool = False, status: int = 200,
+                  name: Optional[str] = None) -> Response:
         user, err = self._admin(request)
         if err:
             return err
+        if name is not None:  # someone else's private bot doesn't exist for this admin
+            try:
+                self.m.get_for(name, user.get("email"))
+            except BotError as exc:
+                return _error(str(exc), exc.status)
         payload: dict = {}
         if body:
             payload, err = await self._json(request)
@@ -759,19 +797,20 @@ class BotsAPI:
     async def bots(self, request: Request) -> Response:
         if request.method == "POST":
             return await self._do(request, lambda user, b: self.m.create(b, user), body=True, status=201)
-        return await self._do(request, lambda user, b: self.m.overview())
+        return await self._do(request, lambda user, b: self.m.overview(user.get("email")))
 
     async def bot(self, request: Request) -> Response:
         name = request.path_params["name"]
         if request.method == "PATCH":
-            return await self._do(request, lambda user, b: self.m.update(name, b), body=True)
+            return await self._do(request, lambda user, b: self.m.update(name, b, user), body=True, name=name)
         if request.method == "DELETE":
-            return await self._do(request, lambda user, b: self.m.delete(name))
-        return await self._do(request, lambda user, b: self.m.detail(name))
+            return await self._do(request, lambda user, b: self.m.delete(name), name=name)
+        return await self._do(request, lambda user, b: self.m.detail(name), name=name)
 
     async def basecamp_config(self, request: Request) -> Response:
         name = request.path_params["name"]
-        return await self._do(request, lambda user, b: self.m.set_basecamp_config(name, b.get("config")), body=True)
+        return await self._do(request, lambda user, b: self.m.set_basecamp_config(name, b.get("config")), body=True,
+                              name=name)
 
     async def basecamp_credentials(self, request: Request) -> Response:
         # The body is the credentials.json file itself, sent as JSON.
@@ -782,23 +821,24 @@ class BotsAPI:
             return _error("Send JSON.", 415)
         raw = await request.body()
         try:
+            self.m.get_for(request.path_params["name"], user.get("email"))
             return JSONResponse(await self.m.set_basecamp_credentials(request.path_params["name"], raw))
         except BotError as exc:
             return _error(str(exc), exc.status)
 
     async def basecamp_check(self, request: Request) -> Response:
         name = request.path_params["name"]
-        return await self._do(request, lambda user, b: self.m.check_basecamp(name), body=True)
+        return await self._do(request, lambda user, b: self.m.check_basecamp(name), body=True, name=name)
 
     async def tasks(self, request: Request) -> Response:
         name = request.path_params["name"]
-        return await self._do(request, lambda user, b: self.m.add_task(name, b), body=True, status=201)
+        return await self._do(request, lambda user, b: self.m.add_task(name, b), body=True, status=201, name=name)
 
     async def job(self, request: Request) -> Response:
         name, job_id = request.path_params["name"], request.path_params["job_id"]
         if request.method == "DELETE":
-            return await self._do(request, lambda user, b: self.m.delete_job(name, job_id))
-        return await self._do(request, lambda user, b: self.m.update_job(name, job_id, b), body=True)
+            return await self._do(request, lambda user, b: self.m.delete_job(name, job_id), name=name)
+        return await self._do(request, lambda user, b: self.m.update_job(name, job_id, b), body=True, name=name)
 
     async def job_runs(self, request: Request) -> Response:
         name, job_id = request.path_params["name"], request.path_params["job_id"]
@@ -807,9 +847,9 @@ class BotsAPI:
         except ValueError:
             limit = 10
         return await self._do(request, lambda user, b: {"runs": self.m.runs(name, job_id, limit),
-                                                        "timezone": self.m.d.timezone})
+                                                        "timezone": self.m.d.timezone}, name=name)
 
     async def job_do(self, request: Request) -> Response:
         p = request.path_params
         return await self._do(request, lambda user, b: self.m.job_action(p["name"], p["job_id"], p["action"]),
-                              body=True)
+                              body=True, name=p["name"])

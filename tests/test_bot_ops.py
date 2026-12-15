@@ -243,7 +243,7 @@ class NotifierTests(Fixture):
             sent.append((recipients, text))
 
         recipients = ["+17735550111"]
-        notifier = ops.DraftNotifier(self.m, send, lambda: recipients)
+        notifier = ops.DraftNotifier(self.m, send, lambda owner: recipients)
         self.assertEqual(await notifier.tick(), 0)  # first look: start from the newest draft, no replay
         second = self.add_draft("comment:2", "Sam Ortiz", "Is the printer quote in?", "Not yet; Friday.")
         self.assertEqual(await notifier.tick(), 1)
@@ -263,7 +263,7 @@ class NotifierTests(Fixture):
             raise ms.SignalError("signal-cli didn't answer", 503)
 
         self.add_draft("comment:4", "Jordan Lee", "Any update?", "Friday.")
-        failing = ops.DraftNotifier(self.m, broken, lambda: recipients)
+        failing = ops.DraftNotifier(self.m, broken, lambda owner: recipients)
         with self.assertRaises(ms.SignalError):
             await failing.tick()
         self.assertEqual(await notifier.tick(), 1)  # the mark didn't move, so it goes out once Signal works
@@ -297,6 +297,48 @@ class InternalApiTests(Fixture):
             self.assertEqual((r.status_code, r.json()["project"]), (200, "Work Requests"))
         async with self.client(host="203.0.113.9") as c:  # from outside the container
             self.assertEqual((await c.get("/internal/bots", headers=good)).status_code, 404)
+
+
+class PrivacyTests(Fixture):
+    async def test_a_private_bot_is_its_owners_alone(self):
+        other = "other.admin@example.org"
+        await self.m.update("csp-bot", {"private": True}, {"email": ADMIN})
+        self.assertNotIn("csp-bot", [b["id"] for b in self.ops.overview(other)["bots"]])
+        self.assertIn("csp-bot", [b["id"] for b in self.ops.overview(ADMIN)["bots"]])
+        with self.assertRaises(mb.BotError) as ctx:
+            self.ops.resolve("csp", other)
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(self.ops.drafts(viewer=other)["drafts_waiting"], [])
+        self.assertEqual(len(self.ops.drafts(viewer=ADMIN)["drafts_waiting"]), 1)
+        with self.assertRaises(mb.BotError):
+            await self.ops.decide("csp", self.draft_id, "send", actor=other, via="Signal")
+        self.assertEqual(self.basecamp.comments_posted, [])
+        with self.assertRaises(mb.BotError):
+            await self.ops.control("csp", "pause", viewer=other)
+        with self.assertRaises(mb.BotError) as ctx:  # the only Basecamp sign-in is the owner's own
+            await self.ops.projects(viewer=other)
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual((await self.ops.projects(viewer=ADMIN))["read_as"], "CSP Bot")
+        # With a shared Basecamp bot too, questions are read through it unless the owner names theirs.
+        await self.m.create({"kind": "basecamp", "title": "Team Desk"}, {"email": ADMIN})
+        await self.m.set_basecamp_config("team-desk", CONFIG)
+        await self.m.set_basecamp_credentials("team-desk", CREDENTIALS)
+        self.assertEqual((await self.ops.projects(viewer=ADMIN))["read_as"], "Team Desk")
+        self.assertEqual((await self.ops.projects("csp", viewer=ADMIN))["read_as"], "CSP Bot")
+        self.assertEqual((await self.ops.projects(viewer=other))["read_as"], "Team Desk")
+        # Its drafts go to the owner only.
+        asked = []
+
+        async def send(recipients, text):
+            pass
+
+        await ops.DraftNotifier(self.m, send, lambda owner: asked.append(owner) or []).tick()
+        self.assertEqual(sorted(asked, key=str), [None, ADMIN])  # Team Desk: the admins; CSP Bot: its owner
+        api = ops.BotsInternalAPI(self.ops, lambda: "t0k3n", lambda e: e in (ADMIN, other))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=Starlette(routes=api.routes())),
+                                     base_url="http://127.0.0.1:8080") as c:
+            r = await c.get("/internal/bots", headers={"Authorization": "Bearer t0k3n", "X-Mercury-Actor": other})
+            self.assertNotIn("csp-bot", [b["id"] for b in r.json()["bots"]])
 
 
 class ToolTests(unittest.TestCase):
@@ -363,6 +405,7 @@ class SignalRecipientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(m.admin_recipients(is_admin), [])  # no number registered yet
         (root / "state.json").write_text(json.dumps({"account": "+13125550123", "enabled": True}), encoding="utf-8")
         self.assertEqual(m.admin_recipients(is_admin), ["+17735550111"])
+        self.assertEqual(m.admin_recipients(lambda e: True, only="sam@example.org"), ["+17735550122"])
         await m.send(["+17735550111"], "hello")
         self.assertEqual(rpc.calls[-1], ("send", {"account": "+13125550123", "recipient": ["+17735550111"],
                                                   "message": "hello"}))

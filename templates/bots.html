@@ -239,6 +239,9 @@ dialog.modal::backdrop{background:rgba(15,18,22,.45)}
       <label class="field">ID <small>lowercase, also the Hermes profile name</small><input class="text" name="name" maxlength="40" pattern="[a-z][a-z0-9-]{1,39}" placeholder="weekly-signups"></label>
     </div>
     <label class="field">Description <small>optional, shown on the list</small><input class="text" name="description" maxlength="300"></label>
+    <label class="field" style="display:flex;gap:8px;align-items:flex-start;font-weight:500;letter-spacing:0">
+      <input type="checkbox" name="private" style="margin-top:3px">
+      <span>Private: only I can see and use it <small style="display:block">For a bot signed in as your own Basecamp account. Other admins won't see it or get its drafts.</small></span></label>
     <div data-kind="task">
       <label class="field">Instructions <small>who the bot is and what it should care about, used on every run</small>
         <textarea class="text" name="instructions" maxlength="12000" placeholder="You track new volunteer signups for the Illinois program and flag drops."></textarea></label>
@@ -487,7 +490,7 @@ function renderList() {
     return `<a class="card bot-card" href="#${esc(b.name)}">
       ${avatar(b)}
       <div style="min-width:0">
-        <div class="bot-title"><h2>${esc(b.title)}</h2><span class="kind">${esc(KIND[b.kind])}</span></div>
+        <div class="bot-title"><h2>${esc(b.title)}</h2><span class="kind">${esc(KIND[b.kind])}</span>${b.private ? '<span class="kind" title="Only you can see and use it">Private</span>' : ''}</div>
         ${b.description ? `<p class="desc">${esc(b.description)}</p>` : ''}
         <div class="job-lines">${b.jobs.map(jobLine).join('') || '<div class="job-line muted">No scheduled tasks yet.</div>'}
         ${extra.length ? `<div class="job-line muted">${esc(extra.join(' · '))}</div>` : ''}</div>
@@ -515,7 +518,7 @@ function headHTML(b) {
   }
   return `<a class="back" href="#">← All bots</a>
     <div class="detail-head">${avatar(b)}
-      <div style="min-width:0"><div class="bot-title"><h1>${esc(b.title)}</h1><span class="kind">${esc(KIND[b.kind])}</span>${pill(b.status)}</div>
+      <div style="min-width:0"><div class="bot-title"><h1>${esc(b.title)}</h1><span class="kind">${esc(KIND[b.kind])}</span>${b.private ? '<span class="kind">Private</span>' : ''}${pill(b.status)}</div>
         <p class="desc">${b.description ? esc(b.description) : `<span class="muted">Hermes profile ${esc(b.name)}</span>`}</p></div>
       <div class="actions">${acts.join('')}</div></div>`;
 }
@@ -614,7 +617,17 @@ function aboutSection(b) {
       <label class="field">Description<input class="text" id="about-desc" maxlength="300" value="${esc(b.description)}"></label></div>
     ${b.kind === 'task' ? `<label class="field">Instructions <small>who the bot is and what it should care about; part of every run</small>
       <textarea class="text" id="about-instructions" maxlength="12000" style="min-height:150px">${esc(b.instructions)}</textarea></label>` : ''}
+    ${privacyField(b)}
     <div class="actions"><button class="btn primary small" id="about-save">Save</button></div></section>`;
+}
+const ME = String(BOOT.email || '').toLowerCase();
+function privacyField(b) {
+  if (b.owner && b.owner !== ME) {
+    return `<p class="hint">Shared with every Mercury admin. Only its owner (${esc(b.owner)}) can make it private.</p>`;
+  }
+  return `<label class="field" style="display:flex;gap:8px;align-items:flex-start;font-weight:500;letter-spacing:0">
+    <input type="checkbox" id="about-private" ${b.private ? 'checked' : ''} style="margin-top:3px">
+    <span>Private: only you can see and use this bot <small style="display:block">Other admins won't see it here, can't use it through the assistant on Signal or in the chat, and get none of its drafts. Use it for a bot signed in as your own Basecamp account.</small></span></label>`;
 }
 function dangerSection(b) {
   return `<section class="card section"><div class="danger-zone"><div><h2>Delete this bot</h2>
@@ -697,6 +710,7 @@ function bindForms(b) {
   if (save) save.addEventListener('click', () => guarded(save, async () => {
     const body = { title: $('about-title').value, description: $('about-desc').value };
     if ($('about-instructions')) body.instructions = $('about-instructions').value;
+    if ($('about-private')) body.private = $('about-private').checked;
     S.detail = await api('PATCH', B(name), body);
   }, 'Saved.'));
   const del = $('delete-bot');
@@ -765,7 +779,8 @@ $('new-form').elements.name.addEventListener('input', () => { $('new-form').data
 $('new-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target.elements;
-  const body = { kind: f.kind.value, title: f.title.value, name: f.name.value.trim() || slug(f.title.value), description: f.description.value };
+  const body = { kind: f.kind.value, title: f.title.value, name: f.name.value.trim() || slug(f.title.value), description: f.description.value,
+    private: f.private.checked };
   if (body.kind === 'task') {
     body.instructions = f.instructions.value;
     if (f.task_title.value.trim() || f.task_prompt.value.trim()) {

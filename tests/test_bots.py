@@ -472,6 +472,7 @@ class ApiTests(TempDir):
             data_reference=DATA_REFERENCE, dashboard=FakeDashboard(hermes_home), provision=provision,
             remove_profile=remove_profile))
         users = {"admin": {"email": "admin@example.org", "admin": True},
+                 "admin2": {"email": "other.admin@example.org", "admin": True},
                  "staff": {"email": "staff@example.org", "admin": False}}
         api = mb.BotsAPI(self.manager, lambda request: users.get(request.headers.get("x-user", "")))
         self.app = Starlette(routes=api.routes())
@@ -508,6 +509,39 @@ class ApiTests(TempDir):
             self.assertEqual((await c.delete("/bots/api/bots/desk-bot", headers=staff)).status_code, 403)
             self.assertEqual((await c.delete("/bots/api/bots/desk-bot", headers=admin)).status_code, 200)
             self.assertEqual((await c.get("/bots/api/bots", headers=admin)).json()["bots"], [])
+
+
+    async def test_a_private_bot_is_its_owners_alone(self):
+        mine, other = {"x-user": "admin"}, {"x-user": "admin2"}
+        async with self.client() as c:
+            r = await c.post("/bots/api/bots", json={"kind": "basecamp", "title": "My Inbox", "private": True},
+                             headers=mine)
+            self.assertEqual((r.status_code, r.json()["private"], r.json()["owner"]), (201, True, "admin@example.org"))
+            await c.post("/bots/api/bots", json={"kind": "basecamp", "title": "Team Desk"}, headers=mine)
+            listed = (await c.get("/bots/api/bots", headers=other)).json()["bots"]
+            self.assertEqual([b["name"] for b in listed], ["team-desk"])
+            self.assertEqual(sorted(b["name"] for b in (await c.get("/bots/api/bots", headers=mine)).json()["bots"]),
+                             ["my-inbox", "team-desk"])
+            job_id = self.manager.jobs("my-inbox")[0]["id"]
+            for method, path, kw in (
+                    ("GET", "/bots/api/bots/my-inbox", {}),
+                    ("PATCH", "/bots/api/bots/my-inbox", {"json": {"private": False}}),
+                    ("DELETE", "/bots/api/bots/my-inbox", {}),
+                    ("PUT", "/bots/api/bots/my-inbox/basecamp/config", {"json": {"config": CONFIG}}),
+                    ("PUT", "/bots/api/bots/my-inbox/basecamp/credentials",
+                     {"content": CREDENTIALS, "headers": {"content-type": "application/json"}}),
+                    ("POST", f"/bots/api/bots/my-inbox/jobs/{job_id}/run", {"json": {}}),
+                    ("GET", f"/bots/api/bots/my-inbox/jobs/{job_id}/runs", {})):
+                headers = {**other, **kw.pop("headers", {})}
+                r = await c.request(method, path, headers=headers, **kw)
+                self.assertEqual(r.status_code, 404, (method, path, r.text))  # it doesn't exist for them
+            r = await c.patch("/bots/api/bots/team-desk", json={"private": True}, headers=other)
+            self.assertEqual(r.status_code, 403)  # someone else's bot
+            self.assertIn("Only the bot's owner", r.json()["error"])
+            r = await c.patch("/bots/api/bots/my-inbox", json={"private": False}, headers=mine)
+            self.assertEqual((r.status_code, r.json()["private"]), (200, False))
+            listed = (await c.get("/bots/api/bots", headers=other)).json()["bots"]
+            self.assertEqual(sorted(b["name"] for b in listed), ["my-inbox", "team-desk"])
 
 
 class UsageLogTests(unittest.TestCase):

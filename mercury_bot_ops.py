@@ -34,7 +34,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from mercury_bots import BotError, BotManager, load_bcbot, read_activity, read_runs
+from mercury_bots import BotError, BotManager, bot_owner, load_bcbot, read_activity, read_runs
 
 DECISIONS = ("send", "skip", "edit")
 CONTROLS = ("pause", "resume", "run")
@@ -121,9 +121,10 @@ class BotOps:
         self.clock = clock
 
     # ── which bot ─────────────────────────────────────────────────────────────
-    def resolve(self, ref: Any) -> dict:
-        """A bot by its id or name, whole or in part ("CSP Bot", "csp-bot", "csp")."""
-        bots = self.m.bots()
+    def resolve(self, ref: Any, viewer: Optional[str] = None) -> dict:
+        """A bot by its id or name, whole or in part ("CSP Bot", "csp-bot", "csp"), among
+        those the viewer may see (someone else's private bot doesn't exist for them)."""
+        bots = self.m.bots() if viewer is None else self.m.bots_for(viewer)
         names = ", ".join(b["title"] for b in bots) or "none"
         wanted = str(ref or "").strip().lower()
         if not wanted:
@@ -154,20 +155,21 @@ class BotOps:
                 "last_run": j["last_run_at"], "last_result": j["last_status"],
                 "last_error": clip(j["last_error"], 300) or None, "next_run": j["next_run_at"] if j["enabled"] else None}
 
-    def overview(self) -> dict:
+    def overview(self, viewer: Optional[str] = None) -> dict:
         out = []
-        for bot in self.m.bots():
+        for bot in (self.m.bots() if viewer is None else self.m.bots_for(viewer)):
             s = self.m.summary(bot)
             item = {"bot": bot["title"], "id": bot["name"], "kind": "Basecamp bot" if bot["kind"] == "basecamp"
-                    else "AI task bot", "status": s["status"], "tasks": [self._job(j) for j in s["jobs"]]}
+                    else "AI task bot", "private": bool(bot.get("private")), "status": s["status"],
+                    "tasks": [self._job(j) for j in s["jobs"]]}
             if bot["kind"] == "basecamp":
                 item.update(drafts_waiting=s["pending"], items_not_drafted_yet=s["waiting"],
                             last_activity=s["last_activity"])
             out.append(item)
         return {"timezone": self.m.d.timezone, "bots": out}
 
-    def details(self, ref: Any) -> dict:
-        bot = self.resolve(ref)
+    def details(self, ref: Any, viewer: Optional[str] = None) -> dict:
+        bot = self.resolve(ref, viewer)
         s = self.m.summary(bot)
         out = {"bot": bot["title"], "id": bot["name"], "status": s["status"], "description": bot.get("description") or "",
                "tasks": [self._job(j) for j in s["jobs"]]}
@@ -191,8 +193,9 @@ class BotOps:
                 "draft_text": clip(d["body"], 2000), "drafted_at": d["created_at"], "link": d["app_url"],
                 "posted_reply": d.get("posted_url"), "note": d.get("note")}
 
-    def drafts(self, ref: Any = None) -> dict:
-        bots = [self.resolve(ref)] if ref else [b for b in self.m.bots() if b["kind"] == "basecamp"]
+    def drafts(self, ref: Any = None, viewer: Optional[str] = None) -> dict:
+        visible = self.m.bots() if viewer is None else self.m.bots_for(viewer)
+        bots = [self.resolve(ref, viewer)] if ref else [b for b in visible if b["kind"] == "basecamp"]
         out = []
         for bot in bots:
             if bot["kind"] == "basecamp":
@@ -201,7 +204,7 @@ class BotOps:
 
     async def decide(self, ref: Any, draft_id: Any, action: str, *, text: str = "", actor: str, via: str,
                      force: bool = False) -> dict:
-        bot = self.resolve(ref)
+        bot = self.resolve(ref, actor)
         if action not in DECISIONS:
             raise BotError("The decision is send, skip or edit.")
         try:
@@ -258,8 +261,8 @@ class BotOps:
         return await asyncio.to_thread(work)
 
     # ── pause / resume / run ─────────────────────────────────────────────────
-    async def control(self, ref: Any, action: str, task: Any = None) -> dict:
-        bot = self.resolve(ref)
+    async def control(self, ref: Any, action: str, task: Any = None, viewer: Optional[str] = None) -> dict:
+        bot = self.resolve(ref, viewer)
         if action not in CONTROLS:
             raise BotError("The action is pause, resume or run.")
         jobs = self.m.jobs(bot["name"])
@@ -283,11 +286,14 @@ class BotOps:
                 "note": "It runs within a minute." if action == "run" else ""}
 
     # ── reading Basecamp ─────────────────────────────────────────────────────
-    def _reader(self, ref: Any = None):
-        ready = [b for b in self.m.bots() if b["kind"] == "basecamp" and self.m.basecamp_ready(b["name"])]
+    def _reader(self, ref: Any = None, viewer: Optional[str] = None):
+        visible = self.m.bots() if viewer is None else self.m.bots_for(viewer)
+        ready = [b for b in visible if b["kind"] == "basecamp" and self.m.basecamp_ready(b["name"])]
         if not ready:
             raise BotError("No Basecamp bot is set up, so there's no Basecamp sign-in to read with.", 409)
-        bot = self.resolve(ref) if ref else ready[0]
+        # Unless one is named, read as a shared bot: a private bot is someone's own account.
+        shared = [b for b in ready if not b.get("private")]
+        bot = self.resolve(ref, viewer) if ref else (shared or ready)[0]
         cfg, client = self._bcbot(bot)
         return bot, client
 
@@ -303,16 +309,17 @@ class BotOps:
             raise BotError(f"No single project matches {str(ref)!r}. Projects: {names}.", 404)
         return found[0]
 
-    async def projects(self, ref: Any = None) -> dict:
+    async def projects(self, ref: Any = None, viewer: Optional[str] = None) -> dict:
         def work():
             from bcbot.text import html_to_text
-            bot, client = self._reader(ref)
+            bot, client = self._reader(ref, viewer)
             return {"read_as": bot["title"], "projects": [
                 {"id": p.get("id"), "name": p.get("name"), "about": clip(html_to_text(p.get("description")), 200)}
                 for p in client.projects()]}
         return await asyncio.to_thread(self._safely, work)
 
-    async def activity(self, project: Any, days: Any = 7, ref: Any = None, limit: int = 40) -> dict:
+    async def activity(self, project: Any, days: Any = 7, ref: Any = None, limit: int = 40,
+                       viewer: Optional[str] = None) -> dict:
         try:
             days = max(1, min(int(days or 7), 90))
         except (TypeError, ValueError):
@@ -320,7 +327,7 @@ class BotOps:
 
         def work():
             from bcbot.text import html_to_text
-            bot, client = self._reader(ref)
+            bot, client = self._reader(ref, viewer)
             p = self._project(client, project)
             since = self.clock() - days * 86400
             items = []
@@ -344,7 +351,7 @@ class BotOps:
                     "more": max(0, len(items) - limit)}
         return await asyncio.to_thread(self._safely, work)
 
-    async def read(self, url: Any, ref: Any = None) -> dict:
+    async def read(self, url: Any, ref: Any = None, viewer: Optional[str] = None) -> dict:
         url = str(url or "")
         m = re.search(r"/buckets/(\d+)/((?:[a-z_]+/)+)(\d+)", url)
         if not m:
@@ -353,7 +360,7 @@ class BotOps:
 
         def work():
             from bcbot.text import html_to_text
-            bot, client = self._reader(ref)
+            bot, client = self._reader(ref, viewer)
             if kind.startswith("chats/"):
                 lines = sorted(client.chat_lines(bucket, rec_id), key=lambda l: l["id"])[-40:]
                 text = "\n".join(f"[{(l.get('created_at') or '')[:16]}] {(l.get('creator') or {}).get('name')}: "
@@ -388,7 +395,7 @@ class DraftNotifier:
     starts from its newest draft, so turning this on never replays old ones."""
 
     def __init__(self, manager: BotManager, send: Callable[[list[str], str], Awaitable[None]],
-                 recipients: Callable[[], list[str]], *, interval_s: float = 30.0,
+                 recipients: Callable[[Optional[str]], list[str]], *, interval_s: float = 30.0,
                  log: Callable[[str], None] = lambda line: print(line, flush=True)):
         self.m = manager
         self.send = send
@@ -411,11 +418,12 @@ class DraftNotifier:
         self._mark_path(name).write_text(json.dumps({"notified": value}) + "\n", encoding="utf-8")
 
     async def tick(self) -> int:
-        recipients = self.recipients()
+        """recipients(owner): the admins' Signal ids, or only the owner's for a private bot."""
         sent = 0
         for bot in self.m.bots():
             if bot["kind"] != "basecamp":
                 continue
+            recipients = self.recipients(bot_owner(bot) if bot.get("private") else None)
             folder = self.m.bot_dir(bot["name"])
             mark = self._mark(bot["name"])
             if mark is None:
@@ -457,20 +465,22 @@ class BotsInternalAPI:
 
     def routes(self) -> list[Route]:
         return [
-            Route("/internal/bots", self.wrap(lambda a, q, b: self.ops.overview()), methods=["GET"]),
-            Route("/internal/bots/details", self.wrap(lambda a, q, b: self.ops.details(q.get("bot"))), methods=["GET"]),
-            Route("/internal/bots/drafts", self.wrap(lambda a, q, b: self.ops.drafts(q.get("bot"))), methods=["GET"]),
+            Route("/internal/bots", self.wrap(lambda a, q, b: self.ops.overview(a["email"])), methods=["GET"]),
+            Route("/internal/bots/details", self.wrap(lambda a, q, b: self.ops.details(q.get("bot"), a["email"])),
+                  methods=["GET"]),
+            Route("/internal/bots/drafts", self.wrap(lambda a, q, b: self.ops.drafts(q.get("bot"), a["email"])),
+                  methods=["GET"]),
             Route("/internal/bots/decide", self.wrap(lambda a, q, b: self.ops.decide(
                 b.get("bot"), b.get("draft"), str(b.get("action") or ""), text=str(b.get("text") or ""),
                 actor=a["email"], via=a["via"], force=bool(b.get("force")))), methods=["POST"]),
             Route("/internal/bots/control", self.wrap(lambda a, q, b: self.ops.control(
-                b.get("bot"), str(b.get("action") or ""), b.get("task"))), methods=["POST"]),
-            Route("/internal/basecamp/projects", self.wrap(lambda a, q, b: self.ops.projects(q.get("bot"))),
+                b.get("bot"), str(b.get("action") or ""), b.get("task"), a["email"])), methods=["POST"]),
+            Route("/internal/basecamp/projects", self.wrap(lambda a, q, b: self.ops.projects(q.get("bot"), a["email"])),
                   methods=["GET"]),
             Route("/internal/basecamp/activity", self.wrap(lambda a, q, b: self.ops.activity(
-                q.get("project"), q.get("days") or 7, q.get("bot"))), methods=["GET"]),
-            Route("/internal/basecamp/read", self.wrap(lambda a, q, b: self.ops.read(q.get("url"), q.get("bot"))),
-                  methods=["GET"]),
+                q.get("project"), q.get("days") or 7, q.get("bot"), viewer=a["email"])), methods=["GET"]),
+            Route("/internal/basecamp/read", self.wrap(lambda a, q, b: self.ops.read(
+                q.get("url"), q.get("bot"), a["email"])), methods=["GET"]),
         ]
 
     def _actor(self, request: Request) -> tuple[Optional[dict], Optional[Response]]:

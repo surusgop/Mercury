@@ -424,11 +424,14 @@ class SignalManager:
         return await self.status()
 
     # ── messages from Mercury itself (e.g. Basecamp drafts for the admins) ────
-    def admin_recipients(self, is_admin: Callable[[str], bool]) -> list[str]:
-        """The Signal ids of approved people whose linked email is an admin's, while Signal is on."""
+    def admin_recipients(self, is_admin: Callable[[str], bool], only: Optional[str] = None) -> list[str]:
+        """The Signal ids of approved people whose linked email is an admin's (only that one
+        admin's, given `only`), while Signal is on."""
         if not self.account_settings():
             return []
-        return [p["user_id"] for p in self.approved() if p.get("email") and is_admin(p["email"])]
+        only = (only or "").strip().lower()
+        return [p["user_id"] for p in self.approved() if p.get("email") and is_admin(p["email"])
+                and (not only or p["email"].lower() == only)]
 
     async def send(self, recipients: list[str], text: str) -> None:
         if not recipients or not self.account_settings():

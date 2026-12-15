@@ -2688,7 +2688,8 @@ def is_admin_email(email: str) -> bool:
 # get each new Basecamp draft on Signal (mercury_bot_ops.py).
 BOT_OPS = BotOps(BOTS)
 BOTS_INTERNAL = BotsInternalAPI(BOT_OPS, mercury_internal_token, is_admin_email)
-draft_notifier = DraftNotifier(BOTS, SIGNAL.send, lambda: SIGNAL.admin_recipients(is_admin_email))
+# A private bot's drafts go to its owner only.
+draft_notifier = DraftNotifier(BOTS, SIGNAL.send, lambda owner: SIGNAL.admin_recipients(is_admin_email, only=owner))
 _draft_notifier_task: asyncio.Task | None = None
 
 
