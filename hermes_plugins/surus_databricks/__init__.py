@@ -296,6 +296,8 @@ def register(ctx) -> None:
                   writer=state.write_log, cluster_running=state.cluster_running, enabled=logging_on)
     # A Mercury bot's scheduled runs have no chat owner: log them as "bot:<name>".
     is_bot = (mercury_dir / "bots" / profile / "bot.json").is_file()
-    UsageLogger(log, prompt_name=PROMPT_NAMES.get(profile, profile),
-                email_for=EmailLookup(mercury_dir / "chats.sqlite3",
-                                      default=f"bot:{profile}" if is_bot else "unknown")).register(ctx)
+    email_for = EmailLookup(mercury_dir / "chats.sqlite3", default=f"bot:{profile}" if is_bot else "unknown")
+    UsageLogger(log, prompt_name=PROMPT_NAMES.get(profile, profile), email_for=email_for).register(ctx)
+    if profile == "staff":  # Mercury's bots, for admins (the tools ask Mercury, which checks who it is)
+        from .bots_tools import register_bot_tools
+        register_bot_tools(ctx, email_for)

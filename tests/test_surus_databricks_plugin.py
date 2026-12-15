@@ -343,8 +343,12 @@ class RegistrationTests(TempDirTest):
     def test_staff_gets_execute_python_and_the_logging_hooks(self):
         reg = self.register("staff", {"DATABRICKS_HOST": "h", "DATABRICKS_TOKEN": "t",
                                       "MERCURY_DIR": str(self.dir / "mercury")})
+        bot_tools = {"mercury_bots", "mercury_bot_details", "basecamp_drafts", "basecamp_draft_decision",
+                     "mercury_bot_control", "basecamp_projects", "basecamp_activity", "basecamp_read"}
         self.assertEqual(set(reg["tools"]), {"execute_python", "voter_profiler_run", "voter_profiler_status",
-                                             "people_research_rules"})
+                                             "people_research_rules", *bot_tools})
+        self.assertEqual({reg["tools"][t]["toolset"] for t in bot_tools}, {"surus_bots"})
+        self.assertFalse(bot_tools & set(self.register("optimizer", {})["tools"]))  # the staff assistant only
         self.assertEqual(reg["tools"]["execute_python"]["toolset"], "surus_databricks")
         self.assertEqual({reg["tools"][t]["toolset"] for t in ("voter_profiler_run", "voter_profiler_status",
                                                               "people_research_rules")}, {"surus_profiler"})
